@@ -10,7 +10,6 @@ publish = false
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "system_fonts", "glow", "persistence", "clipboard", "links", "accesskit", "x11", "wayland"] }
 egui = "0.38"
-egui_extras = { version = "0.38", features = ["image"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 hayro = "0.10"
 axum = { version = "0.8", features = ["ws"] }

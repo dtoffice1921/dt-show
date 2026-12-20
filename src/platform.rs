@@ -123,15 +123,10 @@ mod mac {
         AboutMetadata, CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
     };
     use objc2::rc::Retained;
-    use objc2::runtime::{NSObject, ProtocolObject};
+    use objc2::runtime::{AnyClass, AnyObject, Imp, NSObject, Sel};
     use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-    use objc2_app_kit::{
-        NSApplication, NSApplicationDelegate, NSApplicationTerminateReply,
-        NSApplicationWillFinishLaunchingNotification,
-    };
-    use objc2_foundation::{
-        NSArray, NSNotification, NSNotificationCenter, NSObjectProtocol, NSURL,
-    };
+    use objc2_app_kit::{NSApplication, NSApplicationWillFinishLaunchingNotification};
+    use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSUInteger, NSURL};
 
     use super::{HAS_UNSAVED_CHANGES, MenuAction, QUIT_REQUESTED, push_opened_file, wake_ui};
 
@@ -140,51 +135,103 @@ mod mac {
         // implements no `Drop`.
         #[unsafe(super(NSObject))]
         #[thread_kind = MainThreadOnly]
-        #[name = "DTShowAppDelegate"]
-        struct AppDelegate;
+        #[name = "DTShowLaunchObserver"]
+        struct LaunchObserver;
 
-        impl AppDelegate {
-            /// winit registers no application delegate, so ours is installed as
-            /// soon as NSApp exists and before AppKit delivers "open document"
-            /// events, which arrive between will- and did-finish-launching.
+        impl LaunchObserver {
             #[unsafe(method(dtshowWillFinishLaunching:))]
             fn will_finish_launching(&self, _notification: &NSNotification) {
-                let app = NSApplication::sharedApplication(self.mtm());
-                app.setDelegate(Some(ProtocolObject::from_ref(self)));
-            }
-        }
-
-        unsafe impl NSObjectProtocol for AppDelegate {}
-
-        unsafe impl NSApplicationDelegate for AppDelegate {
-            #[unsafe(method(application:openURLs:))]
-            fn application_open_urls(&self, _application: &NSApplication, urls: &NSArray<NSURL>) {
-                for url in urls.iter() {
-                    if let Some(path) = url.path() {
-                        push_opened_file(path.to_string().into());
-                    }
-                }
-            }
-
-            /// Dock "Quit", Cmd+Q and logout all end up here. With unsaved
-            /// changes the app asks first instead of quitting on the spot.
-            #[unsafe(method(applicationShouldTerminate:))]
-            fn application_should_terminate(&self, _sender: &NSApplication) -> NSApplicationTerminateReply {
-                if HAS_UNSAVED_CHANGES.load(Ordering::SeqCst) {
-                    QUIT_REQUESTED.store(true, Ordering::SeqCst);
-                    wake_ui();
-                    NSApplicationTerminateReply::TerminateCancel
-                } else {
-                    NSApplicationTerminateReply::TerminateNow
-                }
+                extend_app_delegate(self.mtm());
             }
         }
     );
 
-    impl AppDelegate {
+    impl LaunchObserver {
         fn new(mtm: MainThreadMarker) -> Retained<Self> {
             let this = Self::alloc(mtm).set_ivars(());
             unsafe { msg_send![super(this), init] }
+        }
+    }
+
+    /// winit owns the application delegate (and panics if it is replaced), so
+    /// the two callbacks we need are added to winit's delegate class instead.
+    /// This runs at will-finish-launching: after winit installed its delegate
+    /// and before AppKit delivers "open document" events.
+    fn extend_app_delegate(mtm: MainThreadMarker) {
+        let app = NSApplication::sharedApplication(mtm);
+        let delegate: Option<Retained<AnyObject>> = unsafe { msg_send![&app, delegate] };
+        let Some(delegate) = delegate else {
+            log::warn!("no application delegate; Finder open and quit prompts disabled");
+            return;
+        };
+        let class = delegate.class() as *const AnyClass as *mut AnyClass;
+
+        type OpenUrls =
+            unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, *mut NSArray<NSURL>);
+        type ShouldTerminate =
+            unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> NSUInteger;
+        // SAFETY: the type encodings match the function signatures
+        // (void, self, _cmd, id, id) and (NSUInteger, self, _cmd, id); the
+        // class is a live, registered Objective-C class.
+        unsafe {
+            let open: Imp = std::mem::transmute::<OpenUrls, Imp>(application_open_urls);
+            if !objc2::ffi::class_addMethod(
+                class,
+                sel!(application:openURLs:),
+                open,
+                c"v@:@@".as_ptr(),
+            )
+            .as_bool()
+            {
+                log::warn!("application:openURLs: already defined; Finder open not hooked");
+            }
+            let quit: Imp =
+                std::mem::transmute::<ShouldTerminate, Imp>(application_should_terminate);
+            if !objc2::ffi::class_addMethod(
+                class,
+                sel!(applicationShouldTerminate:),
+                quit,
+                c"Q@:@".as_ptr(),
+            )
+            .as_bool()
+            {
+                log::warn!("applicationShouldTerminate: already defined; quit prompt not hooked");
+            }
+        }
+    }
+
+    unsafe extern "C-unwind" fn application_open_urls(
+        _this: *mut AnyObject,
+        _cmd: Sel,
+        _application: *mut AnyObject,
+        urls: *mut NSArray<NSURL>,
+    ) {
+        // SAFETY: AppKit passes a valid NSArray<NSURL> for the call's duration.
+        let Some(urls) = (unsafe { urls.as_ref() }) else {
+            return;
+        };
+        for url in urls.iter() {
+            if let Some(path) = url.path() {
+                push_opened_file(path.to_string().into());
+            }
+        }
+    }
+
+    /// Dock "Quit", Cmd+Q and logout all end up here. With unsaved changes the
+    /// app asks first instead of quitting on the spot.
+    unsafe extern "C-unwind" fn application_should_terminate(
+        _this: *mut AnyObject,
+        _cmd: Sel,
+        _sender: *mut AnyObject,
+    ) -> NSUInteger {
+        const TERMINATE_CANCEL: NSUInteger = 0;
+        const TERMINATE_NOW: NSUInteger = 1;
+        if HAS_UNSAVED_CHANGES.load(Ordering::SeqCst) {
+            QUIT_REQUESTED.store(true, Ordering::SeqCst);
+            wake_ui();
+            TERMINATE_CANCEL
+        } else {
+            TERMINATE_NOW
         }
     }
 
@@ -192,21 +239,19 @@ mod mac {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
         };
-        let delegate = AppDelegate::new(mtm);
-        // SAFETY: the selector exists on `AppDelegate` and takes one
+        let observer = LaunchObserver::new(mtm);
+        // SAFETY: the selector exists on `LaunchObserver` and takes one
         // NSNotification argument; the observer is leaked below, so it outlives
         // the notification center's unretained reference.
         unsafe {
             NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
-                &delegate,
+                &observer,
                 sel!(dtshowWillFinishLaunching:),
                 Some(NSApplicationWillFinishLaunchingNotification),
                 None,
             );
         }
-        // NSApplication.delegate is a weak reference: keep ours alive for the
-        // whole process.
-        std::mem::forget(delegate);
+        std::mem::forget(observer);
     }
 
     const ID_NEW: &str = "file.new";
