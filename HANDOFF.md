@@ -143,7 +143,7 @@ there.
 | ----------------------------------------------------------------------------------------- | ----------------------- | ------------------------------------------------------------ |
 | 42 unit tests (model, live, render, codec, convert, slideshow, update, playback, remote)  | Linux                   | Pass                                                         |
 | Unit tests incl. ImageIO, CoreGraphics PDF and AVFoundation probe                         | macOS CI                | Pass                                                         |
-| `cargo clippy --all-targets`, Linux and `aarch64-apple-darwin`                            | Linux                   | 0 warnings                                                   |
+| `cargo clippy --all-targets`, Linux and `aarch64-apple-darwin`; CI clippy on Rust 1.100   | Linux, CI               | 0 warnings                                                   |
 | Playback UI (transport bar, K, auto-advance, music badge, time left) with the fake player | Linux, Xvfb screenshots | Looks right                                                  |
 | PPTX/DOCX/XLSX through LibreOffice, Width view, zoom, attached music, music menu          | Linux, Xvfb screenshots | Looks right                                                  |
 | Phone page in headless Chromium: preview frames, zoom/pan/pinch reach the audience        | Linux, Playwright       | Pass                                                         |

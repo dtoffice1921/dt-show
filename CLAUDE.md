@@ -138,6 +138,10 @@ test. Edit web pages with prettier formatting (`npx prettier --write src/web/*.h
 - The renderer is glow (OpenGL) on every platform. wgpu would add about 3 MB per
   architecture. If Apple ever removes OpenGL, switch eframe to `wgpu` (one feature
   flag) and re-check the budget.
+- CI takes the newest stable Rust, which may be ahead of the container's
+  toolchain, so its clippy can find lints a local run does not (Rust 1.100 added
+  `chunks_exact_to_as_chunks`). A red CI after a green local clippy is usually
+  this: fix the lint, do not pin an old toolchain.
 - Never use a native macOS full-screen Space for the audience window
   (`with_fullscreen` → winit `toggleFullScreen`): on a real Mac it hid the
   operator window and the Dock could not bring it back. `platform::cover_display`

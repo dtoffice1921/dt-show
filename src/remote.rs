@@ -559,7 +559,7 @@ mod tests {
         let area = Rect::from_min_max(pos2(100.0, 50.0), pos2(260.0, 140.0));
         let rgb = preview_from_screenshot(&img, Some(area));
         assert!(
-            rgb.chunks_exact(3).all(|c| c == [0, 255, 0]),
+            rgb.as_chunks::<3>().0.iter().all(|c| *c == [0, 255, 0]),
             "chỉ lấy khung xem trước"
         );
     }
