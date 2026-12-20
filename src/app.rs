@@ -20,6 +20,7 @@ use crate::render::{self, Audience, fit_canvas, paint_item, paint_program, previ
 
 const LIVE_RED: Color32 = Color32::from_rgb(232, 60, 50);
 const NEXT_GREEN: Color32 = Color32::from_rgb(60, 190, 110);
+const MUSIC_BLUE: Color32 = Color32::from_rgb(90, 160, 255);
 const PEN_COLORS: [[u8; 3]; 5] = [
     [230, 40, 40],
     [255, 214, 10],
@@ -36,6 +37,9 @@ enum Action {
     ToggleBlack,
     StartStop,
     Stop,
+    /// Pause or resume the live video / sound.
+    MediaPlayPause,
+    StopMusic,
 }
 
 pub struct DtShowApp {
@@ -149,6 +153,7 @@ impl DtShowApp {
         match Show::load(&path) {
             Ok(show) => {
                 self.stop_presenting();
+                self.media.playback.stop_all();
                 self.live = Live::default();
                 self.saved_show = show.clone();
                 self.show = show;
@@ -165,6 +170,7 @@ impl DtShowApp {
         match action {
             PendingFileAction::New => {
                 self.stop_presenting();
+                self.media.playback.stop_all();
                 self.show = Show::default();
                 self.saved_show = self.show.clone();
                 self.file = None;
@@ -282,7 +288,44 @@ impl DtShowApp {
                 }
             }
             Action::Stop => self.stop_presenting(),
+            Action::MediaPlayPause => self.media.playback.toggle_pause_main(),
+            Action::StopMusic => self.media.playback.stop_music(),
         }
+    }
+
+    /// The live item, if the show is on.
+    fn live_item(&self) -> Option<&Item> {
+        self.live
+            .current
+            .filter(|_| self.live.presenting)
+            .and_then(|c| self.show.items.get(c.index))
+    }
+
+    /// Time left on the live item: countdown, timed image, or the video / sound.
+    fn remaining(&self) -> Option<Duration> {
+        self.live.remaining(&self.show.items).or_else(|| {
+            let item = self.live_item()?;
+            self.media.playback.remaining(item.id)
+        })
+    }
+
+    fn should_auto_advance(&self) -> bool {
+        if self.live.should_auto_advance(&self.show.items) {
+            return true;
+        }
+        let Some(item) = self.live_item() else {
+            return false;
+        };
+        let auto = match &item.kind {
+            ItemKind::Video { auto_advance, .. } => *auto_advance,
+            ItemKind::Audio {
+                auto_advance,
+                background: false,
+                ..
+            } => *auto_advance,
+            _ => false,
+        };
+        auto && self.media.playback.finished(item.id)
     }
 
     fn step(&mut self, forward: bool) {
@@ -405,10 +448,7 @@ impl DtShowApp {
 
     fn add_files_dialog(&mut self) {
         if let Some(paths) = rfd::FileDialog::new()
-            .add_filter(
-                "Ảnh và PDF",
-                &["png", "jpg", "jpeg", "gif", "webp", "bmp", "pdf"],
-            )
+            .add_filter("Ảnh, PDF, video và nhạc", &crate::model::MEDIA_EXTENSIONS)
             .pick_files()
         {
             let items: Vec<Item> = paths.iter().filter_map(|p| Item::from_path(p)).collect();
@@ -497,8 +537,19 @@ impl DtShowApp {
                 step: (steps > 1).then(|| format!("Trang {}/{}", c.step + 1, steps)),
             })
         };
-        let remaining = self.live.remaining(items);
+        let remaining = self.remaining();
+        let media = self.media.playback.main_info();
+        let music = self.media.playback.music_info().and_then(|m| {
+            let item = items.iter().find(|i| i.id == m.item)?;
+            Some(if m.paused {
+                format!("{} (tạm dừng)", item.title)
+            } else {
+                item.title.clone()
+            })
+        });
         Snapshot {
+            media_paused: media.map(|m| m.paused || m.finished),
+            music,
             title: self.show.title.clone(),
             presenting: self.live.presenting,
             blackout: self.live.blackout,
@@ -529,6 +580,7 @@ impl DtShowApp {
             .current
             .and_then(|c| self.show.items.get(c.index))
             .is_some_and(|i| matches!(i.kind, ItemKind::ImageFolder { .. }));
+        // Video and audio ask for their own repaints in `Playback::sync`.
         transitioning
             || animated_item
             || (self.live.presenting && self.show.overlays.ticker.enabled)
@@ -559,6 +611,9 @@ fn presenter_keys(ctx: &egui::Context) -> Vec<Action> {
         if any(i, &[Key::F5]) {
             v.push(Action::StartStop);
         }
+        if any(i, &[Key::K]) {
+            v.push(Action::MediaPlayPause);
+        }
         v
     })
 }
@@ -567,6 +622,7 @@ impl eframe::App for DtShowApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.media.pump(&ctx);
+        self.media.playback.sync(&ctx, &self.show, &self.live);
         self.handle_dropped_files(&ctx);
 
         let mut actions = self.global_shortcuts(&ctx);
@@ -598,12 +654,11 @@ impl eframe::App for DtShowApp {
                 RemoteCmd::Prev => actions.push(Action::Prev),
                 RemoteCmd::Black => actions.push(Action::ToggleBlack),
                 RemoteCmd::Goto(i) => self.go_live(i),
+                RemoteCmd::PlayPause => actions.push(Action::MediaPlayPause),
+                RemoteCmd::StopMusic => actions.push(Action::StopMusic),
             }
         }
-        if self.live.presenting
-            && !self.live.blackout
-            && self.live.should_auto_advance(&self.show.items)
-        {
+        if self.live.presenting && !self.live.blackout && self.should_auto_advance() {
             actions.push(Action::Next);
         }
 
@@ -792,7 +847,7 @@ impl DtShowApp {
                         ui.label(RichText::new(format!("Đã chiếu {}", format_duration(t.elapsed()))).weak());
                     }
                 });
-                if let Some(rem) = self.live.remaining(&self.show.items) {
+                if let Some(rem) = self.remaining() {
                     ui.add_space(16.0);
                     let secs = rem.as_secs();
                     let color = if secs <= 10 {
@@ -806,7 +861,7 @@ impl DtShowApp {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
-                        RichText::new("Kéo ảnh, PDF, thư mục vào cửa sổ để thêm  ·  → Kế  ·  ← Trước  ·  B Màn đen  ·  F5 Chiếu")
+                        RichText::new("Kéo ảnh, PDF, video, nhạc vào cửa sổ để thêm  ·  → Kế  ·  ← Trước  ·  B Màn đen  ·  K Dừng/phát video  ·  F5 Chiếu")
                             .weak()
                             .small(),
                     );
@@ -823,7 +878,7 @@ impl DtShowApp {
                 ui.heading("Danh sách chiếu");
             });
             ui.horizontal_wrapped(|ui| {
-                if ui.button("＋ Ảnh / PDF…").clicked() {
+                if ui.button("＋ Tệp…").on_hover_text("Ảnh, PDF, video, nhạc").clicked() {
                     self.add_files_dialog();
                 }
                 if ui.button("＋ Thư mục ảnh…").clicked()
@@ -864,6 +919,7 @@ impl DtShowApp {
             let mut go_live: Option<usize> = None;
             let live_index = self.live.current.map(|c| c.index);
             let next_index = self.next_after_current().map(|c| c.index);
+            let music_item = self.media.playback.music_info().map(|m| m.item);
             let mut number = 0;
 
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -871,7 +927,7 @@ impl DtShowApp {
                     ui.add_space(30.0);
                     ui.vertical_centered(|ui| {
                         ui.label(RichText::new("Danh sách trống").size(16.0));
-                        ui.label(RichText::new("Kéo ảnh, PDF hoặc thư mục ảnh vào đây,\nhoặc dùng các nút ＋ ở trên.").weak());
+                        ui.label(RichText::new("Kéo ảnh, PDF, video, nhạc hoặc thư mục ảnh vào đây,\nhoặc dùng các nút ＋ ở trên.").weak());
                     });
                 }
                 for idx in 0..self.show.items.len() {
@@ -900,6 +956,8 @@ impl DtShowApp {
                             RichText::new("● ĐANG CHIẾU").small().color(LIVE_RED)
                         } else if next_index == Some(idx) && self.live.presenting {
                             RichText::new("KẾ TIẾP").small().color(NEXT_GREEN)
+                        } else if music_item == Some(item.id) {
+                            RichText::new("♪ ĐANG PHÁT").small().color(MUSIC_BLUE)
                         } else {
                             RichText::new("")
                         };
@@ -971,6 +1029,8 @@ impl DtShowApp {
         let mut duplicate = false;
         let mut reload: Option<PathBuf> = None;
         let mut go = false;
+        let mut start_music: Option<(uuid::Uuid, PathBuf)> = None;
+        let mut stop_music = false;
         {
             let item = &mut self.show.items[idx];
             ui.horizontal(|ui| {
@@ -1099,6 +1159,67 @@ impl DtShowApp {
                         ui.color_edit_button_srgb(color);
                     });
                 }
+                ItemKind::Video {
+                    path,
+                    fit,
+                    volume,
+                    looping,
+                    auto_advance,
+                } => {
+                    path_row(ui, path, &mut reload);
+                    media_info_row(ui, &mut self.media, path);
+                    fit_row(ui, fit);
+                    volume_row(ui, volume);
+                    ui.checkbox(looping, "Lặp lại");
+                    ui.add_enabled(
+                        !*looping,
+                        egui::Checkbox::new(auto_advance, "Hết video tự sang mục kế"),
+                    );
+                }
+                ItemKind::Audio {
+                    path,
+                    volume,
+                    looping,
+                    auto_advance,
+                    background,
+                    screen,
+                } => {
+                    path_row(ui, path, &mut reload);
+                    media_info_row(ui, &mut self.media, path);
+                    volume_row(ui, volume);
+                    ui.checkbox(background, "Nhạc nền").on_hover_text(
+                        "Phát tiếp khi chuyển sang các mục sau, tự nhỏ lại khi có video",
+                    );
+                    ui.checkbox(looping, "Lặp lại");
+                    if !*background {
+                        ui.add_enabled(
+                            !*looping,
+                            egui::Checkbox::new(auto_advance, "Hết nhạc tự sang mục kế"),
+                        );
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Màn khán giả khi chiếu mục này:");
+                        ui.color_edit_button_srgb(screen);
+                    });
+                    if *background {
+                        let playing = self
+                            .media
+                            .playback
+                            .music_info()
+                            .is_some_and(|m| m.item == item.id);
+                        if playing {
+                            if ui.button("■ Tắt nhạc nền").clicked() {
+                                stop_music = true;
+                            }
+                        } else if ui
+                            .button("♪ Phát nền ngay")
+                            .on_hover_text("Phát mà không đổi màn khán giả, ví dụ nhạc đón khách trước giờ chiếu")
+                            .clicked()
+                        {
+                            start_music = Some((item.id, path.clone()));
+                        }
+                    }
+                }
             }
 
             if item.is_presentable() {
@@ -1148,6 +1269,14 @@ impl DtShowApp {
         }
         if let Some(p) = reload {
             self.media.invalidate(&p);
+        }
+        if let Some((id, path)) = start_music
+            && let Err(e) = self.media.playback.start_music(id, &path)
+        {
+            self.notify(format!("Không phát được nhạc: {e}"));
+        }
+        if stop_music {
+            self.media.playback.stop_music();
         }
         if go {
             self.go_live(idx);
@@ -1339,6 +1468,20 @@ impl DtShowApp {
         }
         self.draw_interaction(ui, &resp, live_canvas);
 
+        // Video / sound transport under the live preview.
+        let bar = egui::Rect::from_min_max(
+            pos2(live_canvas.min.x, live_canvas.max.y + 8.0),
+            pos2(live_canvas.max.x, avail.max.y),
+        );
+        if bar.height() > 24.0 {
+            let mut bar_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(bar)
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            self.media_bar(&mut bar_ui);
+        }
+
         // Right column: next item + notes.
         let side = egui::Rect::from_min_max(pos2(live_outer.max.x + 12.0, avail.min.y), avail.max);
         let mut side_ui = ui.new_child(
@@ -1401,6 +1544,88 @@ impl DtShowApp {
                         ui.label(RichText::new(&item.notes).size(16.0));
                     }
                 });
+        }
+    }
+
+    fn media_bar(&mut self, ui: &mut Ui) {
+        let title_of = |id: uuid::Uuid| {
+            self.show
+                .items
+                .iter()
+                .find(|i| i.id == id)
+                .map(|i| i.title.clone())
+                .unwrap_or_default()
+        };
+        let clock = |secs: f64| format_duration(Duration::from_secs_f64(secs.max(0.0)));
+        if let Some(m) = self.media.playback.main_info() {
+            let title = title_of(m.item);
+            ui.horizontal(|ui| {
+                let stopped = m.paused || m.finished;
+                if ui
+                    .button(if stopped {
+                        "▶ Phát"
+                    } else {
+                        "■ Tạm dừng"
+                    })
+                    .on_hover_text("Phím K")
+                    .clicked()
+                {
+                    self.media.playback.toggle_pause_main();
+                }
+                let total = m.duration.unwrap_or(0.0);
+                let time = format!("{} / {}", clock(m.position), clock(total));
+                ui.spacing_mut().slider_width = (ui.available_width() - 130.0).max(60.0);
+                let mut pos = m.position.min(total) as f32;
+                let seek = ui.add_enabled(
+                    total > 0.0,
+                    egui::Slider::new(&mut pos, 0.0..=total.max(0.001) as f32).show_value(false),
+                );
+                if seek.changed() {
+                    self.media.playback.seek_main(pos as f64);
+                }
+                ui.label(RichText::new(time).monospace());
+            });
+            let status = match &m.status {
+                crate::playback::Status::Loading => Some(("Đang mở…".to_string(), Color32::GRAY)),
+                crate::playback::Status::Failed(e) => {
+                    Some((format!("Lỗi: {e}"), Color32::from_rgb(235, 90, 90)))
+                }
+                crate::playback::Status::Ready if m.finished => {
+                    Some(("Đã phát hết".to_string(), Color32::GRAY))
+                }
+                crate::playback::Status::Ready => None,
+            };
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("🎬 {title}")).weak());
+                if let Some((text, color)) = status {
+                    ui.label(RichText::new(text).color(color));
+                }
+            });
+        }
+        if let Some(m) = self.media.playback.music_info() {
+            let title = title_of(m.item);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("♪ Nhạc nền: {title}")).color(MUSIC_BLUE));
+                if ui
+                    .small_button(if m.paused {
+                        "Tiếp tục"
+                    } else {
+                        "Tạm dừng"
+                    })
+                    .clicked()
+                {
+                    self.media.playback.toggle_pause_music();
+                }
+                if ui.small_button("■ Tắt").clicked() {
+                    self.media.playback.stop_music();
+                }
+                let total = m.duration.map(clock).unwrap_or_default();
+                ui.label(
+                    RichText::new(format!("{} / {total}", clock(m.position)))
+                        .monospace()
+                        .weak(),
+                );
+            });
         }
     }
 
@@ -1744,6 +1969,37 @@ fn path_row(ui: &mut Ui, path: &mut PathBuf, reload: &mut Option<PathBuf>) {
     });
 }
 
+fn volume_row(ui: &mut Ui, volume: &mut f32) {
+    ui.horizontal(|ui| {
+        ui.label("Âm lượng:");
+        let mut pct = (*volume * 100.0).round();
+        if ui
+            .add(
+                egui::Slider::new(&mut pct, 0.0..=100.0)
+                    .suffix(" %")
+                    .fixed_decimals(0),
+            )
+            .changed()
+        {
+            *volume = pct / 100.0;
+        }
+    });
+}
+
+/// Duration (and errors) of a video or audio file.
+fn media_info_row(ui: &mut Ui, media: &mut Media, path: &std::path::Path) {
+    let duration = media.duration(path);
+    let error = media
+        .error(&crate::media::MediaKey::probe(path))
+        .map(str::to_owned);
+    let text = match (duration, error) {
+        (Some(d), _) => format!("Thời lượng {}", format_duration(Duration::from_secs_f64(d))),
+        (None, Some(e)) => e,
+        (None, None) => "Đang đọc tệp…".into(),
+    };
+    ui.label(RichText::new(text).weak());
+}
+
 fn fit_row(ui: &mut Ui, fit: &mut Fit) {
     ui.horizontal(|ui| {
         ui.label("Khung:");
@@ -1776,18 +2032,47 @@ fn sanitize_file_name(s: &str) -> String {
 /// as fallbacks for symbols.
 fn install_fonts(ctx: &egui::Context) {
     use egui::{FontData, FontDefinitions, FontFamily};
-    let mut fonts = FontDefinitions::default();
+    // No bundled default fonts: Inter (Latin + Vietnamese subset) for the UI, the
+    // system's monospace font for timers, and the OS font fallback for anything else
+    // (emoji, symbols, other scripts).
+    let mut fonts = FontDefinitions::empty();
     fonts.font_data.insert(
         "inter".into(),
         std::sync::Arc::new(FontData::from_static(include_bytes!(
-            "../assets/fonts/Inter-Regular.otf"
+            "../assets/fonts/Inter-Subset.otf"
         ))),
     );
-    if let Some(f) = fonts.families.get_mut(&FontFamily::Proportional) {
-        f.insert(0, "inter".into());
+    let mono = system_monospace_font();
+    if let Some(data) = mono {
+        fonts
+            .font_data
+            .insert("mono".into(), std::sync::Arc::new(data));
     }
-    if let Some(f) = fonts.families.get_mut(&FontFamily::Monospace) {
-        f.push("inter".into());
+    fonts
+        .families
+        .insert(FontFamily::Proportional, vec!["inter".into()]);
+    let mut mono_family = Vec::new();
+    if fonts.font_data.contains_key("mono") {
+        mono_family.push("mono".into());
     }
+    mono_family.push("inter".into());
+    fonts.families.insert(FontFamily::Monospace, mono_family);
     ctx.set_fonts(fonts);
+}
+
+/// A fixed-width system font, so running clocks do not jitter. Read at startup
+/// instead of bundled: every Mac has Menlo.
+fn system_monospace_font() -> Option<egui::FontData> {
+    const CANDIDATES: [(&str, u32); 4] = [
+        ("/System/Library/Fonts/Menlo.ttc", 0),
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 0),
+        ("/usr/share/fonts/TTF/DejaVuSansMono.ttf", 0),
+        ("C:\\Windows\\Fonts\\consola.ttf", 0),
+    ];
+    CANDIDATES.iter().find_map(|(path, index)| {
+        let bytes = std::fs::read(path).ok()?;
+        let mut data = egui::FontData::from_owned(bytes);
+        data.index = *index;
+        Some(data)
+    })
 }

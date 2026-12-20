@@ -142,6 +142,22 @@
         font-weight: 600;
         border-radius: 12px;
       }
+      .tools {
+        display: flex;
+        gap: 10px;
+      }
+      .tools button {
+        flex: 1;
+      }
+      .music {
+        color: var(--muted);
+        font-size: 14px;
+        text-align: center;
+        min-height: 18px;
+      }
+      [hidden] {
+        display: none !important;
+      }
       .msg {
         text-align: center;
         color: var(--muted);
@@ -166,7 +182,12 @@
       <div id="next" class="title">—</div>
     </div>
     <div class="card notes" id="notes"></div>
-    <button class="small" id="black">Màn đen</button>
+    <div id="music" class="music"></div>
+    <div class="tools">
+      <button class="small" id="black">Màn đen</button>
+      <button class="small" id="media" hidden>⏸ Dừng video</button>
+      <button class="small" id="stopMusic" hidden>■ Tắt nhạc</button>
+    </div>
     <div class="buttons">
       <button id="prev">◀ Trước</button>
       <button id="nextBtn" class="next">Kế ▶</button>
@@ -185,6 +206,8 @@
       $('prev').onclick = () => send('prev')
       $('nextBtn').onclick = () => send('next')
       $('black').onclick = () => send('black')
+      $('media').onclick = () => send('play_pause')
+      $('stopMusic').onclick = () => send('stop_music')
       function render(s) {
         $('cur').textContent = s.blackout
           ? 'Màn đen'
@@ -208,6 +231,11 @@
                 : ''
             : '')
         $('black').textContent = s.blackout ? 'Bỏ màn đen' : 'Màn đen'
+        const media = $('media')
+        media.hidden = s.media_paused == null
+        media.textContent = s.media_paused ? '▶ Phát' : '⏸ Tạm dừng'
+        $('stopMusic').hidden = !s.music
+        $('music').textContent = s.music ? '♪ ' + s.music : ''
       }
       function connect() {
         if (!token) {

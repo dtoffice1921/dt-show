@@ -1,23 +1,29 @@
-//! DT Show: cross-platform event presentation (Windows, macOS, Linux).
+//! DT Show: event presentation for macOS (Linux and Windows build for development).
 //!
-//! The operator queues images, PDFs, text, countdowns… in a playlist; the
-//! audience only ever sees the live item on the second display.
+//! The operator queues images, PDFs, video, music, text, countdowns… in a playlist;
+//! the audience only ever sees the live item on the second display.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod codec;
 mod demo;
 mod live;
 mod media;
 mod model;
 mod platform;
+mod playback;
 mod remote;
 mod render;
+mod selftest;
 
 use std::path::PathBuf;
 
 fn main() -> eframe::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    if let Some(code) = selftest::run_if_requested() {
+        std::process::exit(code);
+    }
     platform::install_early();
     let open: Option<PathBuf> = platform::file_from_args();
 
@@ -29,9 +35,6 @@ fn main() -> eframe::Result<()> {
             .with_min_inner_size([960.0, 600.0])
             .with_drag_and_drop(true)
             .with_icon(app_icon()),
-        // Metal on macOS; OpenGL elsewhere keeps the Linux/Windows build light.
-        #[cfg(target_os = "macos")]
-        renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
     eframe::run_native(

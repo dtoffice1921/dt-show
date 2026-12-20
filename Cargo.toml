@@ -8,11 +8,12 @@ license = "MIT"
 publish = false
 
 [dependencies]
-eframe = { version = "0.38", default-features = false, features = ["default_fonts", "system_fonts", "glow", "persistence", "clipboard", "links", "accesskit", "x11", "wayland"] }
-egui = "0.38"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
-hayro = "0.10"
-axum = { version = "0.8", features = ["ws"] }
+# No default fonts: the UI font is a 150 KB Inter subset, other glyphs come from the
+# system font fallback (`system_fonts`). Renderer: glow (OpenGL) on every platform,
+# far smaller than wgpu and plenty for 2D plus video textures.
+eframe = { version = "0.38", default-features = false, features = ["glow", "system_fonts", "persistence", "clipboard", "links", "accesskit"] }
+egui = { version = "0.38", default-features = false }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws", "query"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
 qrcode = { version = "0.15", default-features = false }
 local-ip-address = "0.6"
@@ -23,17 +24,47 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 uuid = { version = "1", features = ["v4", "serde"] }
 anyhow = "1"
 log = "0.4"
-env_logger = "0.11"
+env_logger = { version = "0.11", default-features = false }
 
+# Linux / Windows (development builds): pure-Rust decoders. Video and audio are macOS only.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["x11", "wayland"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+hayro = "0.10"
+
+# macOS: everything heavy comes from the OS. ImageIO decodes images, CoreGraphics renders
+# PDF pages, AVFoundation plays video and audio with hardware decoding; muda builds the
+# menu bar and objc2 hooks Finder "open document" and Dock quit.
+[target.'cfg(target_os = "macos")'.dependencies]
+muda = { version = "0.22", default-features = false }
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSError", "NSDictionary", "NSValue", "NSNotification", "NSAutoreleasePool", "NSObject", "NSArray", "NSDate", "NSRunLoop"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFString", "CFURL", "CFDictionary", "CFNumber", "CFBase", "CFCGTypes"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "objc2", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage", "CGPDFDocument", "CGPDFPage", "CGGeometry"] }
+objc2-image-io = { version = "0.3", default-features = false, features = ["std", "objc2-core-graphics", "CGImageSource"] }
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "objc2-core-media", "objc2-core-video", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "AVAsset", "AVAssetImageGenerator", "AVAssetTrack", "AVTime", "AVMediaFormat"] }
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMTime", "CMBase"] }
+objc2-core-video = { version = "0.3", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "CABase"] }
+
+# Size first, speed where it counts: everything is optimized for size except the
+# crates that run every frame (text layout and tessellation, the GL painter) and
+# our own code (video frame copy), which keep full optimization.
 [profile.release]
-lto = "thin"
+opt-level = "s"
+lto = "fat"
 codegen-units = 1
 strip = true
 
-# macOS: native menu bar, Finder "open document" and Dock quit handling, Metal renderer.
-[target.'cfg(target_os = "macos")'.dependencies]
-eframe = { version = "0.38", default-features = false, features = ["wgpu"] }
-muda = { version = "0.22", default-features = false }
-objc2 = "0.6"
-objc2-foundation = "0.3"
-objc2-app-kit = "0.3"
+[profile.release.package.dt-show]
+opt-level = 3
+
+[profile.release.package.epaint]
+opt-level = 3
+
+[profile.release.package.egui]
+opt-level = 3
+
+[profile.release.package.egui_glow]
+opt-level = 3

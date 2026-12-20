@@ -61,7 +61,8 @@ echo "==> DMG"
 mkdir -p "$OUT/dmg"
 cp -R "$APP" "$OUT/dmg/"
 ln -s /Applications "$OUT/dmg/Applications"
-hdiutil create -volname "DT Show" -srcfolder "$OUT/dmg" -ov -format UDZO "$DMG" >/dev/null
+# ULMO = LZMA, the smallest DMG format (macOS 10.15+; the app needs 11 anyway).
+hdiutil create -volname "DT Show" -srcfolder "$OUT/dmg" -ov -format ULMO "$DMG" >/dev/null
 rm -rf "$OUT/dmg"
 if [ "$IDENTITY" != "-" ]; then
   codesign --force --timestamp --sign "$IDENTITY" "$DMG"

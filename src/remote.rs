@@ -28,6 +28,8 @@ pub enum RemoteCmd {
     Prev,
     Black,
     Goto(usize),
+    PlayPause,
+    StopMusic,
 }
 
 #[derive(Deserialize)]
@@ -44,6 +46,8 @@ impl ClientMsg {
             "prev" => RemoteCmd::Prev,
             "black" => RemoteCmd::Black,
             "goto" => RemoteCmd::Goto(self.index?),
+            "play_pause" => RemoteCmd::PlayPause,
+            "stop_music" => RemoteCmd::StopMusic,
             _ => return None,
         })
     }
@@ -65,6 +69,10 @@ pub struct Snapshot {
     pub show_elapsed: Option<String>,
     pub stage_message: String,
     pub items: Vec<ListEntry>,
+    /// `Some(paused)` while the live item is a video or sound.
+    pub media_paused: Option<bool>,
+    /// Title of the background music that is playing.
+    pub music: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -321,6 +329,8 @@ mod tests {
         assert_eq!(p(r#"{"cmd":"next"}"#), Some(RemoteCmd::Next));
         assert_eq!(p(r#"{"cmd":"goto","index":3}"#), Some(RemoteCmd::Goto(3)));
         assert_eq!(p(r#"{"cmd":"goto"}"#), None);
+        assert_eq!(p(r#"{"cmd":"play_pause"}"#), Some(RemoteCmd::PlayPause));
+        assert_eq!(p(r#"{"cmd":"stop_music"}"#), Some(RemoteCmd::StopMusic));
         assert_eq!(p(r#"{"cmd":"rm -rf"}"#), None);
     }
 

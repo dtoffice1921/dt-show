@@ -52,7 +52,7 @@
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>Ảnh, PDF và thư mục ảnh</string>
+			<string>Ảnh, PDF, video, nhạc và thư mục ảnh</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
 			<key>LSHandlerRank</key>
@@ -61,6 +61,8 @@
 			<array>
 				<string>public.image</string>
 				<string>com.adobe.pdf</string>
+				<string>public.movie</string>
+				<string>public.audio</string>
 				<string>public.folder</string>
 			</array>
 		</dict>

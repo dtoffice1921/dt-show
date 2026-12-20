@@ -75,6 +75,15 @@ pub fn file_from_args() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Lets the OS deliver main-thread work (AVFoundation status updates) while nothing
+/// else runs the event loop: used by the headless self-test.
+pub fn pump_os_events(wait: std::time::Duration) {
+    #[cfg(target_os = "macos")]
+    mac::run_loop_for(wait);
+    #[cfg(not(target_os = "macos"))]
+    std::thread::sleep(wait);
+}
+
 /// Label prefix for keyboard shortcuts in the UI.
 pub const SHORTCUT: &str = if cfg!(target_os = "macos") {
     "⌘"
@@ -129,6 +138,13 @@ mod mac {
     use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSUInteger, NSURL};
 
     use super::{HAS_UNSAVED_CHANGES, MenuAction, QUIT_REQUESTED, push_opened_file, wake_ui};
+
+    /// Runs the current thread's run loop (and with it the main dispatch queue).
+    pub fn run_loop_for(wait: std::time::Duration) {
+        use objc2_foundation::{NSDate, NSRunLoop};
+        let until = NSDate::dateWithTimeIntervalSinceNow(wait.as_secs_f64());
+        NSRunLoop::currentRunLoop().runUntilDate(&until);
+    }
 
     define_class!(
         // SAFETY: NSObject has no subclassing requirements and this class

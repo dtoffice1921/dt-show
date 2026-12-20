@@ -92,6 +92,12 @@ impl Item {
                 },
             ));
         }
+        if is_video_extension(&ext) {
+            return Some(Self::new(title, ItemKind::video(path.to_path_buf())));
+        }
+        if is_audio_extension(&ext) {
+            return Some(Self::new(title, ItemKind::audio(path.to_path_buf())));
+        }
         None
     }
 
@@ -102,7 +108,32 @@ impl Item {
 }
 
 pub fn is_image_extension(ext: &str) -> bool {
-    matches!(ext, "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp")
+    matches!(
+        ext,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "heic" | "tif" | "tiff"
+    )
+}
+
+/// Containers AVFoundation plays.
+pub fn is_video_extension(ext: &str) -> bool {
+    matches!(ext, "mp4" | "m4v" | "mov")
+}
+
+pub fn is_audio_extension(ext: &str) -> bool {
+    matches!(
+        ext,
+        "mp3" | "m4a" | "aac" | "wav" | "aif" | "aiff" | "caf" | "flac"
+    )
+}
+
+/// Every extension the add-files dialog offers.
+pub const MEDIA_EXTENSIONS: [&str; 21] = [
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "tif", "tiff", "pdf", "mp4", "m4v", "mov",
+    "mp3", "m4a", "aac", "wav", "aif", "aiff", "caf", "flac",
+];
+
+fn full_volume() -> f32 {
+    1.0
 }
 
 /// Lists the images in a folder, sorted by name.
@@ -180,6 +211,36 @@ pub enum ItemKind {
     Blank {
         color: Rgb,
     },
+    /// Video file; plays from the start each time it goes live.
+    Video {
+        path: PathBuf,
+        fit: Fit,
+        /// 0.0 – 1.0.
+        #[serde(default = "full_volume")]
+        volume: f32,
+        #[serde(default)]
+        looping: bool,
+        /// Goes to the next item when the video ends.
+        #[serde(default)]
+        auto_advance: bool,
+    },
+    /// Music or a sound effect.
+    Audio {
+        path: PathBuf,
+        #[serde(default = "full_volume")]
+        volume: f32,
+        #[serde(default)]
+        looping: bool,
+        #[serde(default)]
+        auto_advance: bool,
+        /// Background music: keeps playing under the following items until it is
+        /// stopped or another background track starts.
+        #[serde(default)]
+        background: bool,
+        /// What the audience sees while this item itself is live.
+        #[serde(default)]
+        screen: Rgb,
+    },
 }
 
 impl ItemKind {
@@ -194,6 +255,8 @@ impl ItemKind {
             ItemKind::Clock { .. } => "Đồng hồ",
             ItemKind::Whiteboard { .. } => "Bảng trắng",
             ItemKind::Blank { .. } => "Màn trống",
+            ItemKind::Video { .. } => "Video",
+            ItemKind::Audio { .. } => "Nhạc",
         }
     }
 
@@ -208,6 +271,41 @@ impl ItemKind {
             ItemKind::Clock { .. } => "🕐",
             ItemKind::Whiteboard { .. } => "✏",
             ItemKind::Blank { .. } => "■",
+            ItemKind::Video { .. } => "🎬",
+            ItemKind::Audio { .. } => "♪",
+        }
+    }
+
+    pub fn video(path: PathBuf) -> Self {
+        ItemKind::Video {
+            path,
+            fit: Fit::Contain,
+            volume: 1.0,
+            looping: false,
+            auto_advance: false,
+        }
+    }
+
+    pub fn audio(path: PathBuf) -> Self {
+        ItemKind::Audio {
+            path,
+            volume: 1.0,
+            looping: false,
+            auto_advance: false,
+            background: true,
+            screen: [0, 0, 0],
+        }
+    }
+
+    /// The media file of items that reference one.
+    pub fn path_mut(&mut self) -> Option<&mut PathBuf> {
+        match self {
+            ItemKind::Image { path, .. }
+            | ItemKind::ImageFolder { path, .. }
+            | ItemKind::Pdf { path }
+            | ItemKind::Video { path, .. }
+            | ItemKind::Audio { path, .. } => Some(path),
+            _ => None,
         }
     }
 
@@ -380,11 +478,8 @@ impl Show {
             }
         };
         for item in &mut self.items {
-            match &mut item.kind {
-                ItemKind::Image { path, .. }
-                | ItemKind::ImageFolder { path, .. }
-                | ItemKind::Pdf { path } => fix(path),
-                _ => {}
+            if let Some(path) = item.kind.path_mut() {
+                fix(path);
             }
         }
         if let Some(p) = &mut self.overlays.logo.path {
@@ -401,11 +496,8 @@ impl Show {
             }
         };
         for item in &mut self.items {
-            match &mut item.kind {
-                ItemKind::Image { path, .. }
-                | ItemKind::ImageFolder { path, .. }
-                | ItemKind::Pdf { path } => fix(path),
-                _ => {}
+            if let Some(path) = item.kind.path_mut() {
+                fix(path);
             }
         }
         if let Some(p) = &mut self.overlays.logo.path {
@@ -596,6 +688,25 @@ mod tests {
     }
 
     #[test]
+    fn media_items_round_trip_and_old_files_get_defaults() {
+        let json = r#"{"type":"video","path":"a.mp4","fit":"Cover"}"#;
+        let kind: ItemKind = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            kind,
+            ItemKind::Video {
+                path: "a.mp4".into(),
+                fit: Fit::Cover,
+                volume: 1.0,
+                looping: false,
+                auto_advance: false,
+            }
+        );
+        let audio = ItemKind::audio("b.m4a".into());
+        let back: ItemKind = serde_json::from_str(&serde_json::to_string(&audio).unwrap()).unwrap();
+        assert_eq!(back, audio);
+    }
+
+    #[test]
     fn from_path_detects_kind_by_extension() {
         assert!(matches!(
             Item::from_path(Path::new("x/Slide.PDF")).unwrap().kind,
@@ -605,6 +716,16 @@ mod tests {
             Item::from_path(Path::new("x/a.jpeg")).unwrap().kind,
             ItemKind::Image { .. }
         ));
+        assert!(matches!(
+            Item::from_path(Path::new("x/clip.MOV")).unwrap().kind,
+            ItemKind::Video { .. }
+        ));
+        match Item::from_path(Path::new("x/nhac.mp3")).unwrap().kind {
+            ItemKind::Audio { background, .. } => {
+                assert!(background, "nhạc thả vào mặc định là nhạc nền")
+            }
+            other => panic!("sai loại mục: {other:?}"),
+        }
         assert!(Item::from_path(Path::new("x/a.txt")).is_none());
     }
 }

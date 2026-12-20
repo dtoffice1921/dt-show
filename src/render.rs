@@ -322,6 +322,42 @@ pub fn paint_item(
         ItemKind::Blank { color } => {
             painter.rect_filled(rect, 0.0, a(rgb(*color)));
         }
+        ItemKind::Video { path, fit, .. } => {
+            painter.rect_filled(rect, 0.0, a(Color32::BLACK));
+            if let Some(frame) = media.playback.frame(item.id) {
+                let (dest, uv) = fit_image(rect, frame.resolution_vec2(), *fit);
+                painter.image(frame.id(), dest, uv, Color32::WHITE.gamma_multiply(alpha));
+            } else {
+                // Not playing (next preview) or the first frame is not decoded yet.
+                let probe = MediaKey::probe(path);
+                if let Some(tex) = media.texture(&probe) {
+                    let (dest, uv) = fit_image(rect, tex.resolution_vec2(), *fit);
+                    painter.image(tex.id(), dest, uv, Color32::WHITE.gamma_multiply(alpha));
+                }
+                if who == Audience::Operator {
+                    let err = media
+                        .playback
+                        .error(item.id)
+                        .or_else(|| media.error(&probe))
+                        .map(str::to_owned);
+                    if let Some(e) = err {
+                        hint(painter, rect, &format!("Không phát được video\n{e}"), alpha);
+                    } else if media.texture(&probe).is_none() {
+                        hint(painter, rect, "🎬 Video", alpha);
+                    }
+                }
+            }
+        }
+        ItemKind::Audio { screen, .. } => {
+            painter.rect_filled(rect, 0.0, a(rgb(*screen)));
+            if who == Audience::Operator {
+                let msg = match media.playback.error(item.id) {
+                    Some(e) => format!("♪ {}\nKhông phát được: {e}", item.title),
+                    None => format!("♪ {}", item.title),
+                };
+                hint(painter, rect, &msg, alpha);
+            }
+        }
     }
 }
 

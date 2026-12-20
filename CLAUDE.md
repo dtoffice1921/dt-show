@@ -1,0 +1,100 @@
+# CLAUDE.md: DT Show
+
+Guidance for AI agents and contributors working on DT Show, a Rust presentation
+app for the Mac (event playlist, audience screen, phone remote, stage display).
+Read `HANDOFF.md` for the current state and open work.
+
+## Ground rules
+
+1. **macOS is the product; Linux and Windows are development builds.** Ship features
+   for the Mac first. On Linux the app runs for UI work and tests (video and audio
+   are faked there, see below). Do not add a Windows- or Linux-only feature.
+2. **Size budget: the DMG stays under 10 MiB.** CI fails above it
+   (`macos/size-report.sh`). Before adding a dependency, follow the
+   `size-and-performance` skill (`.claude/skills/size-and-performance/SKILL.md`):
+   measure, prefer a macOS framework over a Rust crate, trim features.
+3. **Never block the UI thread.** File decoding runs on the media worker
+   (`media.rs`). AVFoundation and the OS do video and audio decoding. The UI
+   thread only uploads finished pixels.
+4. **Repaint only when something moves.** `needs_animation()` and
+   `Playback::sync` request repaints. An idle app must not redraw at 60 fps.
+5. **UI strings are Vietnamese; code comments and docs are English.** The repo's CI
+   rejects Han characters in comments (`tools/check-english-comments.mjs`).
+   Vietnamese in comments is not wanted either. Test assertion messages may be
+   Vietnamese.
+6. **The `.dtshow` format is a promise.** Every new field gets `#[serde(default)]`
+   (or `default = "…"`), so files from older versions still open. Bump
+   `FORMAT_VERSION` only for breaking changes. Media paths next to the show file
+   are saved relative (`Show::save`).
+7. **The audience never sees operator UI.** `Audience::Public` paints no hints,
+   errors or loading text. Black-out hides everything, overlays included.
+8. **The remote stays local and token-gated.** It is off by default, uses a new
+   token on every start, and a WebSocket without the token gets 401. Do not add
+   cloud services or telemetry.
+
+## Layout
+
+```
+src/
+  main.rs        window setup; `--self-test-media` entry
+  model.rs       .dtshow format and playlist navigation (pure, unit-tested)
+  live.rs        runtime state: live item, transitions, timers, drawings
+  render.rs      paints a 1920×1080 reference frame; shared by audience screen and previews
+  media.rs       still-media cache (worker thread + textures); owns `Playback`
+  codec/         image / PDF / poster decoding
+    apple.rs       ImageIO, CoreGraphics PDF, AVAssetImageGenerator (macOS)
+    portable.rs    `image` + `hayro` crates (Linux/Windows dev builds only)
+  playback/      live video and audio
+    mod.rs         Playback: `main` slot (live item) + `music` slot (background track)
+    avf.rs         AVPlayer + AVPlayerItemVideoOutput (macOS)
+    fake.rs        synthetic player, `DT_SHOW_FAKE_MEDIA=1`
+    tests.rs       playback decisions with a scripted player
+  selftest.rs    headless real-player check, run by CI on macOS
+  remote.rs      axum HTTP + WebSocket server for phone remote and stage display
+  app.rs         egui operator UI, audience and stage windows
+  platform.rs    macOS menu bar, Finder open-document, Dock quit, run-loop pump
+  web/           phone remote and stage pages (prettier-formatted)
+assets/fonts/    Inter subset (subset.sh rebuilds it)
+macos/           Info.plist, icon, build-app.sh, size-report.sh
+tests/fixtures/  tiny media files used by unit tests and the self-test
+```
+
+## Commands
+
+```sh
+cargo test                                            # Linux: everything except AVFoundation
+cargo clippy --all-targets                            # must stay at 0 warnings
+cargo clippy --all-targets --target aarch64-apple-darwin   # type-checks the macOS code from Linux
+cargo fmt
+DT_SHOW_FAKE_MEDIA=1 cargo run -- path/to/show.dtshow # UI with fake video/audio on Linux
+cargo run -- --self-test-media tests/fixtures/blue-2s.mp4 tests/fixtures/tone-1500ms.m4a
+macos/build-app.sh && macos/size-report.sh            # on a Mac: universal app, DMG, budget
+```
+
+`rustup target add aarch64-apple-darwin x86_64-apple-darwin` makes the macOS
+`check`/`clippy` work on Linux without the Apple SDK. Linking needs a Mac, so the
+`DT Show (macOS)` workflow is the real test of macOS code. It runs unit tests on
+macOS, builds the DMG, checks the size budget, runs `--self-test-media` (plays the
+fixtures through AVFoundation to the end) and does a Finder-open / Dock-quit smoke
+test. Edit web pages with prettier formatting (`npx prettier --write src/web/*.html`).
+
+## Things that bit before
+
+- winit owns `NSApplication`'s delegate and panics if it is replaced. Extra delegate
+  methods are added to winit's class with `class_addMethod` at
+  will-finish-launching (`platform.rs`).
+- `ctx.text_edit_focused()`, not `wants_keyboard_input()`, decides whether presenter
+  keys (arrows, Space, B, K) act. Consume them so Space does not also press a
+  focused button.
+- `TextEdit::desired_width(f32::INFINITY)`. Using `available_width()` makes side
+  panels grow every frame.
+- AVFoundation's `AVPlayer` and `AVPlayerItem` are main-thread-only. Rust tests do
+  not run on the main thread, so player code is checked by `--self-test-media`, not
+  `cargo test`. Asset probing (`codec/apple.rs`) is thread-safe and is unit-tested
+  on macOS.
+- The renderer is glow (OpenGL) on every platform. wgpu would add about 3 MB per
+  architecture. If Apple ever removes OpenGL, switch eframe to `wgpu` (one feature
+  flag) and re-check the budget.
+- There are no bundled default fonts. Inter covers Latin and Vietnamese. Emoji and
+  symbols come from the OS font fallback (`system_fonts`). Timers use Menlo, read
+  from the system at startup.
