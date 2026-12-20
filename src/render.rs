@@ -1,0 +1,520 @@
+//! Program rendering. All sizes are in a 1920×1080 reference frame scaled by
+//! `s`, so the audience screen, the live preview and the next preview match exactly.
+
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use egui::{
+    Align, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2,
+    vec2,
+};
+
+use crate::live::{ActiveTransition, Live, format_remaining};
+use crate::media::{Media, MediaKey};
+use crate::model::{Corner, Cursor, Fit, Item, ItemKind, Overlays, Rgb, Show, TransitionKind};
+
+pub const CANVAS_W: f32 = 1920.0;
+pub const CANVAS_H: f32 = 1080.0;
+
+fn app_epoch() -> Instant {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    *EPOCH.get_or_init(Instant::now)
+}
+
+/// Largest 16:9 frame centered in `outer`.
+pub fn fit_canvas(outer: Rect) -> Rect {
+    let aspect = CANVAS_W / CANVAS_H;
+    let size = if outer.width() / outer.height().max(1.0) > aspect {
+        vec2(outer.height() * aspect, outer.height())
+    } else {
+        vec2(outer.width(), outer.width() / aspect)
+    };
+    Rect::from_center_size(outer.center(), size)
+}
+
+fn rgb(c: Rgb) -> Color32 {
+    Color32::from_rgb(c[0], c[1], c[2])
+}
+
+/// Who is looking: operator previews show loading/error hints.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Audience {
+    /// The real audience screen: never shows diagnostic text.
+    Public,
+    Operator,
+}
+
+/// Paints the full program: black base, the live item (with transition and zoom),
+/// drawings, laser and overlays.
+pub fn paint_program(
+    painter: &Painter,
+    canvas: Rect,
+    show: &Show,
+    live: &Live,
+    media: &mut Media,
+    who: Audience,
+) {
+    let painter = painter.with_clip_rect(canvas.intersect(painter.clip_rect()));
+    painter.rect_filled(canvas, 0.0, Color32::BLACK);
+    let now = Instant::now();
+    let current = if live.blackout { None } else { live.current };
+
+    // Content area after zooming around `zoom_center`.
+    let content = zoomed_rect(canvas, live.zoom, live.zoom_center);
+
+    match live.transition.filter(|t| t.progress(now) < 1.0) {
+        Some(tr) => paint_transition(
+            &painter, canvas, content, show, live, media, who, tr, current, now,
+        ),
+        None => {
+            if let Some(c) = current {
+                paint_cursor(&painter, content, show, live, media, who, c, 1.0, now);
+            }
+        }
+    }
+
+    if let Some(c) = current
+        && let Some(item) = show.items.get(c.index)
+    {
+        if let Some(strokes) = live.strokes.get(&(item.id, c.step)) {
+            for s in strokes {
+                paint_stroke(&painter, content, s);
+            }
+        }
+        if let Some(s) = &live.drawing {
+            paint_stroke(&painter, content, s);
+        }
+    }
+    if let Some(p) = live.laser {
+        let s = canvas.height() / CANVAS_H;
+        let at = denorm(content, p);
+        painter.circle_filled(at, 26.0 * s, Color32::from_rgba_unmultiplied(255, 0, 0, 60));
+        painter.circle_filled(at, 11.0 * s, Color32::from_rgb(255, 40, 40));
+    }
+
+    // Black / not started: the audience sees nothing, overlays included.
+    if current.is_some() {
+        paint_overlays(&painter, canvas, &show.overlays, media);
+    }
+}
+
+pub fn zoomed_rect(canvas: Rect, zoom: f32, center: Pos2) -> Rect {
+    let zoom = zoom.clamp(1.0, 3.0);
+    if zoom == 1.0 {
+        return canvas;
+    }
+    let anchor = canvas.min + vec2(center.x * canvas.width(), center.y * canvas.height());
+    let size = canvas.size() * zoom;
+    let min = anchor - vec2(center.x * size.x, center.y * size.y);
+    // Keep the content covering the frame; never expose an edge.
+    let min = pos2(
+        min.x.clamp(canvas.max.x - size.x, canvas.min.x),
+        min.y.clamp(canvas.max.y - size.y, canvas.min.y),
+    );
+    Rect::from_min_size(min, size)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_transition(
+    painter: &Painter,
+    canvas: Rect,
+    content: Rect,
+    show: &Show,
+    live: &Live,
+    media: &mut Media,
+    who: Audience,
+    tr: ActiveTransition,
+    to: Option<Cursor>,
+    now: Instant,
+) {
+    let t = tr.progress(now);
+    match tr.kind {
+        TransitionKind::Slide => {
+            let dx = canvas.width() * tr.direction;
+            if let Some(from) = tr.from {
+                let r = canvas.translate(vec2(-dx * t, 0.0));
+                paint_cursor(painter, r, show, live, media, who, from, 1.0, now);
+            }
+            let r = content.translate(vec2(dx * (1.0 - t), 0.0));
+            match to {
+                Some(c) => paint_cursor(painter, r, show, live, media, who, c, 1.0, now),
+                None => {
+                    painter.rect_filled(r, 0.0, Color32::BLACK);
+                }
+            }
+        }
+        // Fade: old scene fully drawn, new scene on top with rising opacity.
+        TransitionKind::Fade | TransitionKind::Cut => {
+            if let Some(from) = tr.from {
+                paint_cursor(painter, canvas, show, live, media, who, from, 1.0, now);
+            }
+            match to {
+                Some(c) => paint_cursor(painter, content, show, live, media, who, c, t, now),
+                None => {
+                    painter.rect_filled(canvas, 0.0, Color32::BLACK.gamma_multiply(t));
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_cursor(
+    painter: &Painter,
+    rect: Rect,
+    show: &Show,
+    live: &Live,
+    media: &mut Media,
+    who: Audience,
+    c: Cursor,
+    alpha: f32,
+    now: Instant,
+) {
+    let Some(item) = show.items.get(c.index) else {
+        return;
+    };
+    // The live item counts from when it went live; an outgoing scene shows its start state.
+    let elapsed = if Some(c.index) == live.current.map(|c| c.index) {
+        now.saturating_duration_since(live.item_started)
+    } else {
+        Duration::ZERO
+    };
+    paint_item(painter, rect, item, c.step, elapsed, alpha, media, who);
+}
+
+/// Paints one item into `rect` (already 16:9).
+#[allow(clippy::too_many_arguments)]
+pub fn paint_item(
+    painter: &Painter,
+    rect: Rect,
+    item: &Item,
+    step: usize,
+    elapsed: Duration,
+    alpha: f32,
+    media: &mut Media,
+    who: Audience,
+) {
+    let s = rect.height() / CANVAS_H;
+    let a = |c: Color32| c.gamma_multiply(alpha);
+    match &item.kind {
+        ItemKind::Section { .. } => {}
+        ItemKind::Image { path, fit, .. } => {
+            painter.rect_filled(rect, 0.0, a(Color32::BLACK));
+            let key = MediaKey::image(path);
+            paint_texture(painter, rect, &key, *fit, alpha, media, who);
+        }
+        ItemKind::ImageFolder {
+            path,
+            interval_secs,
+            fit,
+        } => {
+            painter.rect_filled(rect, 0.0, a(Color32::BLACK));
+            let images = media.folder_images(path);
+            if images.is_empty() {
+                if who == Audience::Operator {
+                    hint(painter, rect, "Thư mục không có ảnh", alpha);
+                }
+                return;
+            }
+            let interval = interval_secs.max(0.5);
+            let pos = elapsed.as_secs_f32() / interval;
+            let idx = pos as usize % images.len();
+            let next = (idx + 1) % images.len();
+            paint_texture(
+                painter,
+                rect,
+                &MediaKey::image(&images[idx]),
+                *fit,
+                alpha,
+                media,
+                who,
+            );
+            // Cross-fade into the next image over the last half second.
+            let fade = ((pos.fract() * interval) - (interval - 0.5)) / 0.5;
+            let next_key = MediaKey::image(&images[next]);
+            media.prefetch(&next_key);
+            if fade > 0.0 && images.len() > 1 {
+                paint_texture(
+                    painter,
+                    rect,
+                    &next_key,
+                    *fit,
+                    alpha * fade.min(1.0),
+                    media,
+                    Audience::Public,
+                );
+            }
+        }
+        ItemKind::Pdf { path } => {
+            painter.rect_filled(rect, 0.0, a(Color32::BLACK));
+            paint_texture(
+                painter,
+                rect,
+                &MediaKey::pdf_page(path, step),
+                Fit::Contain,
+                alpha,
+                media,
+                who,
+            );
+            let pages = media.page_count(path).unwrap_or(1);
+            if step + 1 < pages {
+                media.prefetch(&MediaKey::pdf_page(path, step + 1));
+            }
+        }
+        ItemKind::Text {
+            text,
+            size,
+            color,
+            background,
+        } => {
+            painter.rect_filled(rect, 0.0, a(rgb(*background)));
+            let mut job = egui::text::LayoutJob::simple(
+                text.clone(),
+                FontId::proportional((size * s).max(1.0)),
+                a(rgb(*color)),
+                rect.width() * 0.86,
+            );
+            // Center every line; the galley is then anchored on its horizontal center.
+            job.halign = Align::Center;
+            let galley = painter.layout_job(job);
+            let pos = pos2(rect.center().x, rect.center().y - galley.size().y / 2.0);
+            painter.galley(pos, galley, a(rgb(*color)));
+        }
+        ItemKind::Countdown {
+            label,
+            seconds,
+            background,
+            ..
+        } => {
+            painter.rect_filled(rect, 0.0, a(rgb(*background)));
+            let remaining = Duration::from_secs(*seconds as u64).saturating_sub(elapsed);
+            if !label.is_empty() {
+                painter.text(
+                    rect.center() - vec2(0.0, 200.0 * s),
+                    Align2::CENTER_CENTER,
+                    label,
+                    FontId::proportional(64.0 * s),
+                    a(Color32::from_gray(210)),
+                );
+            }
+            painter.text(
+                rect.center() + vec2(0.0, 40.0 * s),
+                Align2::CENTER_CENTER,
+                format_remaining(remaining),
+                FontId::monospace(260.0 * s),
+                a(Color32::WHITE),
+            );
+        }
+        ItemKind::Clock { background } => {
+            painter.rect_filled(rect, 0.0, a(rgb(*background)));
+            let now = chrono::Local::now();
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                now.format("%H:%M:%S").to_string(),
+                FontId::monospace(240.0 * s),
+                a(Color32::WHITE),
+            );
+        }
+        ItemKind::Whiteboard { background } => {
+            painter.rect_filled(rect, 0.0, a(rgb(*background)));
+        }
+        ItemKind::Blank { color } => {
+            painter.rect_filled(rect, 0.0, a(rgb(*color)));
+        }
+    }
+}
+
+fn paint_texture(
+    painter: &Painter,
+    rect: Rect,
+    key: &MediaKey,
+    fit: Fit,
+    alpha: f32,
+    media: &mut Media,
+    who: Audience,
+) {
+    if let Some(tex) = media.texture(key) {
+        let img = tex.resolution_vec2();
+        let (dest, uv) = fit_image(rect, img, fit);
+        painter.image(tex.id(), dest, uv, Color32::WHITE.gamma_multiply(alpha));
+    } else if who == Audience::Operator {
+        let msg = match media.error(key) {
+            Some(e) => format!("Không mở được tệp\n{e}"),
+            None => "Đang tải…".to_string(),
+        };
+        hint(painter, rect, &msg, alpha);
+    }
+}
+
+/// Returns (destination rect, uv rect) for contain or cover fitting.
+fn fit_image(rect: Rect, img: Vec2, fit: Fit) -> (Rect, Rect) {
+    let full_uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    if img.x <= 0.0 || img.y <= 0.0 {
+        return (rect, full_uv);
+    }
+    let sx = rect.width() / img.x;
+    let sy = rect.height() / img.y;
+    match fit {
+        Fit::Contain => (
+            Rect::from_center_size(rect.center(), img * sx.min(sy)),
+            full_uv,
+        ),
+        Fit::Cover => {
+            let scale = sx.max(sy);
+            let shown = vec2(
+                rect.width() / (img.x * scale),
+                rect.height() / (img.y * scale),
+            );
+            let uv = Rect::from_center_size(pos2(0.5, 0.5), shown);
+            (rect, uv)
+        }
+    }
+}
+
+fn hint(painter: &Painter, rect: Rect, msg: &str, alpha: f32) {
+    let size = (rect.height() / 18.0).clamp(10.0, 28.0);
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        msg,
+        FontId::proportional(size),
+        Color32::from_gray(160).gamma_multiply(alpha),
+    );
+}
+
+pub fn denorm(rect: Rect, p: Pos2) -> Pos2 {
+    rect.min + vec2(p.x * rect.width(), p.y * rect.height())
+}
+
+pub fn normalize(rect: Rect, p: Pos2) -> Pos2 {
+    pos2(
+        (p.x - rect.min.x) / rect.width(),
+        (p.y - rect.min.y) / rect.height(),
+    )
+}
+
+fn paint_stroke(painter: &Painter, rect: Rect, s: &crate::live::Stroke) {
+    let scale = rect.height() / CANVAS_H;
+    let mut color = rgb(s.color);
+    let mut width = s.width * scale;
+    if s.highlighter {
+        color = color.gamma_multiply(0.4);
+        width *= 3.0;
+    }
+    let pts: Vec<Pos2> = s.points.iter().map(|p| denorm(rect, *p)).collect();
+    if pts.len() == 1 {
+        painter.circle_filled(pts[0], width / 2.0, color);
+    } else {
+        painter.add(Shape::line(pts, Stroke::new(width, color)));
+    }
+}
+
+fn paint_overlays(painter: &Painter, canvas: Rect, ov: &Overlays, media: &mut Media) {
+    let s = canvas.height() / CANVAS_H;
+    let margin = 48.0 * s;
+
+    if ov.logo.enabled
+        && let Some(path) = &ov.logo.path
+        && let Some(tex) = media.texture(&MediaKey::image(path))
+    {
+        let img = tex.resolution_vec2();
+        let h = 110.0 * s;
+        let size = vec2(h * img.x / img.y.max(1.0), h);
+        let min = match ov.logo.corner {
+            Corner::TopLeft => canvas.min + vec2(margin, margin),
+            Corner::TopRight => pos2(canvas.max.x - margin - size.x, canvas.min.y + margin),
+            Corner::BottomLeft => pos2(canvas.min.x + margin, canvas.max.y - margin - size.y),
+            Corner::BottomRight => canvas.max - vec2(margin, margin) - size,
+        };
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        painter.image(tex.id(), Rect::from_min_size(min, size), uv, Color32::WHITE);
+    }
+
+    let ticker_h = if ov.ticker.enabled { 70.0 * s } else { 0.0 };
+
+    if ov.lower_third.enabled && !ov.lower_third.name.is_empty() {
+        let name = painter.layout_no_wrap(
+            ov.lower_third.name.clone(),
+            FontId::proportional(52.0 * s),
+            Color32::WHITE,
+        );
+        let role = painter.layout_no_wrap(
+            ov.lower_third.role.clone(),
+            FontId::proportional(32.0 * s),
+            Color32::from_gray(220),
+        );
+        let pad = vec2(36.0 * s, 20.0 * s);
+        let w = name.size().x.max(role.size().x) + pad.x * 2.0;
+        let h = name.size().y + role.size().y + pad.y * 2.0 + 6.0 * s;
+        let min = pos2(
+            canvas.min.x + 96.0 * s,
+            canvas.max.y - ticker_h - 90.0 * s - h,
+        );
+        let bg = Rect::from_min_size(min, vec2(w, h));
+        painter.rect_filled(bg, 6.0 * s, Color32::from_black_alpha(200));
+        painter.rect_filled(
+            Rect::from_min_size(bg.min, vec2(10.0 * s, h)),
+            0.0,
+            Color32::from_rgb(232, 74, 39),
+        );
+        let text_min = bg.min + pad;
+        let name_h = name.size().y;
+        painter.galley(text_min, name, Color32::WHITE);
+        painter.galley(text_min + vec2(0.0, name_h + 6.0 * s), role, Color32::WHITE);
+    }
+
+    if ov.ticker.enabled && !ov.ticker.text.is_empty() {
+        let band = Rect::from_min_max(pos2(canvas.min.x, canvas.max.y - ticker_h), canvas.max);
+        painter.rect_filled(band, 0.0, Color32::from_rgb(180, 20, 30));
+        let galley = painter.layout_no_wrap(
+            ov.ticker.text.clone(),
+            FontId::proportional(38.0 * s),
+            Color32::WHITE,
+        );
+        let span = galley.size().x + canvas.width();
+        let speed = 160.0 * s; // px per second
+        let x = canvas.max.x - (app_epoch().elapsed().as_secs_f32() * speed) % span;
+        let clip = painter.with_clip_rect(band.intersect(painter.clip_rect()));
+        let y = band.center().y - galley.size().y / 2.0;
+        clip.galley(pos2(x, y), galley, Color32::WHITE);
+    }
+}
+
+/// Outline around a preview.
+pub fn preview_frame(painter: &Painter, rect: Rect, color: Color32) {
+    painter.rect_stroke(rect, 2.0, Stroke::new(2.0, color), StrokeKind::Outside);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_canvas_letterboxes_to_16_9() {
+        let r = fit_canvas(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 1000.0)));
+        assert!((r.width() / r.height() - 16.0 / 9.0).abs() < 1e-3);
+        assert_eq!(r.width(), 1000.0);
+        assert_eq!(r.center(), pos2(500.0, 500.0));
+    }
+
+    #[test]
+    fn cover_crops_uv_and_contain_keeps_aspect() {
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0));
+        let (dest, uv) = fit_image(rect, vec2(1000.0, 1000.0), Fit::Contain);
+        assert_eq!(dest.size(), vec2(1080.0, 1080.0));
+        assert_eq!(uv.size(), vec2(1.0, 1.0));
+        let (dest, uv) = fit_image(rect, vec2(1000.0, 1000.0), Fit::Cover);
+        assert_eq!(dest, rect);
+        assert!((uv.height() - 1080.0 / 1920.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn zoom_keeps_content_covering_canvas() {
+        let canvas = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0));
+        let z = zoomed_rect(canvas, 3.0, pos2(0.0, 0.0));
+        assert_eq!(z.min, Pos2::ZERO);
+        let z = zoomed_rect(canvas, 2.0, pos2(1.0, 1.0));
+        assert_eq!(z.max, canvas.max);
+    }
+}

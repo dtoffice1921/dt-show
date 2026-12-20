@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"
+    />
+    <meta name="theme-color" content="#111318" />
+    <title>DT Show — Điều khiển</title>
+    <style>
+      :root {
+        --bg: #111318;
+        --card: #1c1f27;
+        --text: #f2f3f5;
+        --muted: #9aa0ab;
+        --accent: #e84a27;
+        --ok: #2fbf71;
+        --warn: #f2b632;
+        --bad: #e5484d;
+      }
+      * {
+        box-sizing: border-box;
+        -webkit-tap-highlight-color: transparent;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--bg);
+        color: var(--text);
+        font:
+          16px/1.4 -apple-system,
+          'Segoe UI',
+          Roboto,
+          'Helvetica Neue',
+          Arial,
+          sans-serif;
+      }
+      body {
+        display: flex;
+        flex-direction: column;
+        padding: max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom));
+        gap: 10px;
+      }
+      header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-size: 14px;
+        color: var(--muted);
+      }
+      .dot {
+        display: inline-block;
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: var(--bad);
+        margin-right: 6px;
+      }
+      .dot.on {
+        background: var(--ok);
+      }
+      .card {
+        background: var(--card);
+        border-radius: 14px;
+        padding: 12px 14px;
+      }
+      .label {
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--muted);
+      }
+      .title {
+        font-size: 22px;
+        font-weight: 600;
+        margin-top: 2px;
+        word-break: break-word;
+      }
+      .next .title {
+        font-size: 17px;
+        font-weight: 500;
+        color: var(--muted);
+      }
+      .row {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 8px;
+      }
+      .timer {
+        font:
+          600 28px ui-monospace,
+          Menlo,
+          Consolas,
+          monospace;
+      }
+      .timer.warn {
+        color: var(--warn);
+      }
+      .timer.bad {
+        color: var(--bad);
+      }
+      .notes {
+        white-space: pre-wrap;
+        color: var(--text);
+        font-size: 17px;
+        flex: 1;
+        overflow: auto;
+        min-height: 60px;
+      }
+      .notes:empty::before {
+        content: 'Không có ghi chú';
+        color: var(--muted);
+      }
+      .buttons {
+        display: grid;
+        grid-template-columns: 1fr 1.6fr;
+        gap: 10px;
+        height: 30vh;
+        min-height: 150px;
+      }
+      button {
+        border: 0;
+        border-radius: 18px;
+        font-size: 26px;
+        font-weight: 700;
+        color: var(--text);
+        background: #2a2e38;
+        touch-action: manipulation;
+      }
+      button:active {
+        transform: scale(0.97);
+      }
+      button.next {
+        background: var(--accent);
+      }
+      button.small {
+        height: 44px;
+        font-size: 15px;
+        font-weight: 600;
+        border-radius: 12px;
+      }
+      .msg {
+        text-align: center;
+        color: var(--muted);
+        padding: 30px 0;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <span><span id="dot" class="dot"></span><span id="status">Đang kết nối…</span></span
+      ><span id="clock"></span>
+    </header>
+    <div class="card">
+      <div class="row">
+        <span class="label">Đang chiếu <span id="step"></span></span
+        ><span id="remaining" class="timer"></span>
+      </div>
+      <div id="cur" class="title">—</div>
+    </div>
+    <div class="card next">
+      <div class="label">Kế tiếp</div>
+      <div id="next" class="title">—</div>
+    </div>
+    <div class="card notes" id="notes"></div>
+    <button class="small" id="black">Màn đen</button>
+    <div class="buttons">
+      <button id="prev">◀ Trước</button>
+      <button id="nextBtn" class="next">Kế ▶</button>
+    </div>
+    <script>
+      const token = new URLSearchParams(location.search).get('t') || ''
+      const $ = (id) => document.getElementById(id)
+      let ws,
+        retry = 0
+      function send(cmd) {
+        if (ws && ws.readyState === 1) {
+          ws.send(JSON.stringify({ cmd }))
+          if (navigator.vibrate) navigator.vibrate(15)
+        }
+      }
+      $('prev').onclick = () => send('prev')
+      $('nextBtn').onclick = () => send('next')
+      $('black').onclick = () => send('black')
+      function render(s) {
+        $('cur').textContent = s.blackout
+          ? 'Màn đen'
+          : s.current
+            ? s.current.title
+            : s.presenting
+              ? '—'
+              : 'Chưa bắt đầu chiếu'
+        $('step').textContent = s.current && s.current.step ? '· ' + s.current.step : ''
+        $('next').textContent = s.next ? s.next.title : 'Hết danh sách'
+        $('notes').textContent = s.current ? s.current.notes : ''
+        const r = $('remaining')
+        r.textContent = s.remaining || ''
+        r.className =
+          'timer' +
+          (s.remaining_secs != null
+            ? s.remaining_secs <= 10
+              ? ' bad'
+              : s.remaining_secs <= 30
+                ? ' warn'
+                : ''
+            : '')
+        $('black').textContent = s.blackout ? 'Bỏ màn đen' : 'Màn đen'
+      }
+      function connect() {
+        if (!token) {
+          $('status').textContent = 'Thiếu mã — hãy quét mã QR trên máy chiếu'
+          return
+        }
+        const proto = location.protocol === 'https:' ? 'wss' : 'ws'
+        ws = new WebSocket(`${proto}://${location.host}/ws?t=${encodeURIComponent(token)}`)
+        ws.onopen = () => {
+          retry = 0
+          $('dot').classList.add('on')
+          $('status').textContent = 'Đã kết nối'
+        }
+        ws.onmessage = (e) => {
+          try {
+            render(JSON.parse(e.data))
+          } catch (_) {}
+        }
+        ws.onclose = () => {
+          $('dot').classList.remove('on')
+          $('status').textContent = 'Mất kết nối, đang thử lại…'
+          setTimeout(connect, Math.min(5000, 500 * 2 ** retry++))
+        }
+      }
+      setInterval(() => {
+        $('clock').textContent = new Date().toLocaleTimeString('vi-VN', {
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      }, 1000)
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowRight' || e.key === ' ') send('next')
+        if (e.key === 'ArrowLeft') send('prev')
+      })
+      connect()
+    </script>
+  </body>
+</html>
