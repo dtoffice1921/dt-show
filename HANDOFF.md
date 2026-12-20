@@ -81,11 +81,15 @@ operator asks.
   file into a PDF item. The media cache's conversion thread calls `convert::to_pdf`,
   which tries the installed Mac apps for the kind (`mac_apps`: PowerPoint/Keynote,
   Word/Pages, Excel/Numbers; the Mac's default app for the file first), then
-  LibreOffice. Apps are found by bundle id through LaunchServices
-  (`platform::app_installed`, `platform::default_app`, cached 5 s), not by path. On
-  macOS the AppleScript (`export_script`) exports into the app's sandbox container
-  (`Data/tmp`, else `Data/Library/Caches`, else `Data`); Microsoft's apps get the
-  output as an HFS path string. The file is then moved into
+  LibreOffice. Apps are found by bundle id through LaunchServices, else by name in
+  /Applications, /System/Applications, ~/Applications and `fullPathForApplication`
+  (`platform::app_installed`, `platform::is_default_app`, cached 5 s): the owner's
+  Keynote was not found by id. Scripts address apps by name. `mac_export` first has
+  the app write straight into DT Show's cache folder (iWork: file reference in the
+  event; Office: a one-time "Grant Access" prompt; Office gets an HFS path string),
+  then falls back to the app's sandbox container and a copy. On the owner's Mac
+  (0.3.0) that copy failed with EPERM: macOS protects other apps' containers. The
+  script closes only a document it opened itself. The PDF ends in
   `~/Library/Caches/DT Show/documents` (`DT_SHOW_CACHE_DIR` overrides it). Error
   -1743 means the user refused the Automation prompt (`NSAppleEventsUsageDescription`
   in `Info.plist`). Timeout 300 s. The PDF has no animations or media; decks keep
@@ -102,7 +106,12 @@ player)` maps to an installed app is played by that app. `player` (`DeckPlayer`,
   window mode, sizes the show window to the rect; each step is in `try`. Keynote's
   scripting has neither, so a Keynote deck in window mode is shown as stills with a
   one-time toast (`window_notice`). Once PowerPoint plays on a screen other than the
-  operator's, DT Show activates itself once (`InApp::refocused`). A worker thread runs AppleScripts through
+  operator's, DT Show activates itself once (`InApp::refocused`). A failure is
+  kept in `deck_error` and shown in the inspector.
+- **Log** (`main::init_log`, `platform::log_path`): stderr plus
+  `~/Library/Logs/DT Show/dt-show.log` (previous run in `dt-show.old.log`). Tệp ›
+  Mở nhật ký… reveals it in Finder. Ask the owner for it when a Mac-only path
+  fails: deck starts, failures and conversion errors are logged. A worker thread runs AppleScripts through
   `osascript`: start at a slide, next, previous, stop, and a poll every 350 ms
   (`playing N` / `stopped` / `done`). The poll sets the live step, so previews, the
   phone and the stage display follow. The audience window is not drawn while the app
@@ -178,7 +187,9 @@ there.
 - the phone remote over real Wi-Fi, and pinch on a real phone;
 - conversion through Keynote, Pages, Numbers and Microsoft PowerPoint, Word, Excel
   (the AppleScript, especially Office's `save … as PDF` terms and HFS output path,
-  the Automation prompt, the sandbox export folder), and the LaunchServices lookups;
+  the Automation prompt, Office's Grant Access prompt for the cache folder, iWork
+  writing there through the event's file reference), and the LaunchServices and
+  by-name lookups;
 - trackpad pinch and two-finger scroll in the live preview and audience window;
 - the update install: download, `.sha256` check, `hdiutil`/`ditto` swap of the
   bundle in /Applications, relaunch (0.2.0 → 0.3.0 is the first real run);
@@ -277,6 +288,9 @@ That leaves about 4 MB of headroom under the 10 MiB budget.
    0.2.0 need the DMG once by hand. A release made on the website starts two
    `macOS` runs (the `release` event and the tag push) in one concurrency group:
    one shows as cancelled, the other attaches the files. That is expected.
+   **0.3.1** answers the owner's second real-Mac report (EPERM copying the PDF out
+   of PowerPoint's container; Keynote in the Dock but "not installed") and adds
+   the log; it needs release `v0.3.1`.
 3. **Window capture** (show Keynote/PowerPoint/a browser): ScreenCaptureKit,
    `SCStream` frames into the same texture path as video. It needs the Screen
    Recording permission and an `NSScreenCaptureUsageDescription`.

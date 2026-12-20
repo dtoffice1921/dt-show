@@ -4,6 +4,18 @@ Mỗi bản phát hành có một mục `## <phiên bản>`. CI chép mục đó
 phát hành trên GitHub, và nút **Kiểm tra cập nhật** trong DT Show hiện nó cho người
 dùng, nên viết bằng tiếng Việt, ngắn gọn, theo điều người dùng thấy được.
 
+## 0.3.1
+
+- Sửa lỗi **"không lưu được PDF: Operation not permitted"** khi mở PowerPoint, Word,
+  Excel: ứng dụng giờ ghi PDF thẳng vào thư mục của DT Show. Lần đầu PowerPoint/Word
+  có thể hỏi quyền truy cập thư mục: bấm **Cho phép (Grant Access)**.
+- Sửa lỗi báo **"Máy chưa cài Keynote"** dù Keynote đã cài: DT Show tìm ứng dụng cả
+  theo tên, ở mọi thư mục.
+- Không còn đóng mất tài liệu bạn đang mở trong PowerPoint/Keynote khi DT Show
+  chuyển tệp sang PDF.
+- Khi PowerPoint/Keynote không chiếu được, lý do hiện lại ở bảng bên phải.
+- Thêm **Tệp › Mở nhật ký…**: tệp ghi lỗi trên máy này, gửi kèm khi cần hỗ trợ.
+
 ## 0.3.0
 
 - **Chiếu bằng**: mỗi mục trình chiếu chọn được PowerPoint hoặc Keynote. Mặc định

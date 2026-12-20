@@ -164,40 +164,53 @@ pub fn cover_display(id: u32) -> bool {
     }
 }
 
-/// Whether an app with this bundle identifier is installed. LaunchServices finds it
-/// wherever it lives, not only in /Applications. Cached for a few seconds, as the
-/// inspector asks every frame.
-pub fn app_installed(bundle_id: &str) -> bool {
-    cached(format!("installed {bundle_id}"), || {
+/// Whether a Mac app is installed: found by bundle identifier through
+/// LaunchServices, else by its name (`Keynote`, `Microsoft PowerPoint`) in the
+/// usual folders and through LaunchServices, so a copy with another identifier or
+/// in another folder still counts. Cached for a few seconds: the inspector asks
+/// every frame.
+pub fn app_installed(bundle_id: &str, name: &str) -> bool {
+    cached(format!("installed {bundle_id} {name}"), || {
         #[cfg(target_os = "macos")]
         {
-            mac::app_installed(bundle_id).then(String::new)
+            let found = mac::app_path(bundle_id, name);
+            if found.is_none() {
+                log::info!("không tìm thấy {name} ({bundle_id})");
+            }
+            found.map(|p| p.to_string_lossy().into_owned())
         }
         #[cfg(not(target_os = "macos"))]
         {
+            let _ = (bundle_id, name);
             None
         }
     })
     .is_some()
 }
 
-/// The bundle identifier of the app macOS opens `path` with (Finder › Get Info ›
-/// Open with). Cached per extension for a few seconds.
-pub fn default_app(path: &std::path::Path) -> Option<String> {
+/// Whether `app` (bundle identifier and name) is the one macOS opens `path` with
+/// (Finder › Get Info › Open with). Cached per extension for a few seconds.
+pub fn is_default_app(path: &std::path::Path, bundle_id: &str, name: &str) -> bool {
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    cached(format!("default {ext}"), || {
+    let found = cached(format!("default {ext}"), || {
         #[cfg(target_os = "macos")]
         {
-            mac::default_app(path)
+            mac::default_app(path).map(|(id, app)| format!("{id}\n{app}"))
         }
         #[cfg(not(target_os = "macos"))]
         {
             None
         }
-    })
+    });
+    let Some(found) = found else { return false };
+    let (id, app) = found.split_once('\n').unwrap_or((found.as_str(), ""));
+    id.eq_ignore_ascii_case(bundle_id)
+        || std::path::Path::new(app)
+            .file_stem()
+            .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(name))
 }
 
 fn cached(key: String, look: impl FnOnce() -> Option<String>) -> Option<String> {
@@ -216,6 +229,43 @@ fn cached(key: String, look: impl FnOnce() -> Option<String>) -> Option<String> 
         c.insert(key, (Instant::now(), v.clone()));
     }
     v
+}
+
+/// Where DT Show keeps its log: `~/Library/Logs/DT Show/dt-show.log` on macOS,
+/// the cache folder elsewhere. Local only; the owner sends it when asking for help.
+pub fn log_path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let dir = if cfg!(target_os = "macos") {
+        home.join("Library/Logs/DT Show")
+    } else {
+        std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".cache"))
+            .join("dt-show")
+    };
+    Some(dir.join("dt-show.log"))
+}
+
+/// Shows the log file in Finder (or the file manager), ready to attach.
+pub fn reveal_log() {
+    let Some(path) = log_path().filter(|p| p.is_file()) else {
+        return;
+    };
+    let mut cmd = if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("/usr/bin/open");
+        c.arg("-R");
+        c
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    let target = if cfg!(target_os = "macos") {
+        path
+    } else {
+        path.parent().map(PathBuf::from).unwrap_or(path)
+    };
+    if let Err(e) = cmd.arg(target).spawn() {
+        log::warn!("không mở được nhật ký: {e}");
+    }
 }
 
 /// Brings DT Show to the front, e.g. when PowerPoint's slide show has ended.
@@ -528,20 +578,43 @@ mod mac {
         true
     }
 
-    pub fn app_installed(bundle_id: &str) -> bool {
+    pub fn app_path(bundle_id: &str, name: &str) -> Option<std::path::PathBuf> {
         use objc2_app_kit::NSWorkspace;
-        NSWorkspace::sharedWorkspace()
-            .URLForApplicationWithBundleIdentifier(&NSString::from_str(bundle_id))
-            .is_some()
+        let ws = NSWorkspace::sharedWorkspace();
+        if let Some(url) = ws.URLForApplicationWithBundleIdentifier(&NSString::from_str(bundle_id))
+            && let Some(p) = url.path()
+        {
+            return Some(p.to_string().into());
+        }
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let dirs = [
+            Some("/Applications".into()),
+            Some("/System/Applications".into()),
+            home.map(|h| h.join("Applications")),
+        ];
+        for dir in dirs.into_iter().flatten() {
+            let app = dir.join(format!("{name}.app"));
+            if app.is_dir() {
+                return Some(app);
+            }
+        }
+        #[allow(deprecated)] // the one LaunchServices lookup by name
+        let by_name = ws.fullPathForApplication(&NSString::from_str(name));
+        by_name.map(|p| p.to_string().into())
     }
 
-    pub fn default_app(path: &std::path::Path) -> Option<String> {
+    /// Bundle identifier and path of the app macOS opens `path` with.
+    pub fn default_app(path: &std::path::Path) -> Option<(String, String)> {
         use objc2_app_kit::NSWorkspace;
         use objc2_foundation::NSBundle;
         let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
         let app = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&url)?;
-        let id = NSBundle::bundleWithURL(&app)?.bundleIdentifier()?;
-        Some(id.to_string())
+        let app_path = app.path().map(|p| p.to_string()).unwrap_or_default();
+        let id = NSBundle::bundleWithURL(&app)
+            .and_then(|b| b.bundleIdentifier())
+            .map(|i| i.to_string())
+            .unwrap_or_default();
+        Some((id, app_path))
     }
 
     pub fn activate_app() {
@@ -612,6 +685,7 @@ mod mac {
     const ID_STAGE: &str = "show.stage";
     const ID_LICENSES: &str = "app.licenses";
     const ID_UPDATES: &str = "app.updates";
+    const ID_LOG: &str = "app.log";
 
     /// Opens the license notices bundled in `Contents/Resources` (see build-app.sh).
     fn open_licenses() {
@@ -668,6 +742,7 @@ mod mac {
                 &[
                     &about,
                     &MenuItem::with_id(ID_UPDATES, "Kiểm tra cập nhật…", true, None),
+                    &MenuItem::with_id(ID_LOG, "Mở nhật ký…", true, None),
                     &MenuItem::with_id(ID_LICENSES, "Giấy phép mã nguồn mở…", true, None),
                     &PredefinedMenuItem::separator(),
                     &PredefinedMenuItem::services(Some("Dịch vụ")),
@@ -767,6 +842,7 @@ mod mac {
                     ID_STAGE => MenuAction::Stage,
                     ID_UPDATES => MenuAction::CheckUpdates,
                     ID_LICENSES => return open_licenses(),
+                    ID_LOG => return super::reveal_log(),
                     _ => return,
                 };
                 let _ = tx.send(action);

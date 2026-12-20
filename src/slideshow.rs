@@ -48,6 +48,18 @@ impl App {
         }
     }
 
+    /// The app's name on disk and in AppleScript.
+    pub fn app_name(self) -> &'static str {
+        match self {
+            App::PowerPoint => "Microsoft PowerPoint",
+            App::Keynote => "Keynote",
+        }
+    }
+
+    fn installed(self) -> bool {
+        crate::platform::app_installed(self.bundle_id(), self.app_name())
+    }
+
     /// Whether the app can play in a window instead of full screen.
     pub fn plays_in_window(self) -> bool {
         self == App::PowerPoint
@@ -106,15 +118,14 @@ pub fn app_for(path: &Path, choice: DeckPlayer) -> Option<App> {
             DeckPlayer::Keynote => vec![App::Keynote],
             DeckPlayer::Auto => {
                 let mut list = vec![App::PowerPoint, App::Keynote];
-                let default = crate::platform::default_app(path).unwrap_or_default();
-                list.sort_by_key(|a| !a.bundle_id().eq_ignore_ascii_case(&default));
+                list.sort_by_key(|a| {
+                    !crate::platform::is_default_app(path, a.bundle_id(), a.app_name())
+                });
                 list
             }
         },
     };
-    candidates
-        .into_iter()
-        .find(|a| crate::platform::app_installed(a.bundle_id()))
+    candidates.into_iter().find(|a| a.installed())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]

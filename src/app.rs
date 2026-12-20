@@ -90,6 +90,9 @@ pub struct DtShowApp {
     in_app_off: Option<uuid::Uuid>,
     /// The deck already told that its app cannot play in a window.
     window_notice: Option<uuid::Uuid>,
+    /// Why the app last failed to play a deck, kept in the inspector (a toast is
+    /// gone too soon to read during a show).
+    deck_error: Option<(uuid::Uuid, String)>,
     /// Last place of the audience window in "Cửa sổ ứng dụng" mode, where
     /// PowerPoint's windowed show goes.
     audience_rect: Option<egui::Rect>,
@@ -149,6 +152,7 @@ impl DtShowApp {
             in_app: None,
             in_app_off: None,
             window_notice: None,
+            deck_error: None,
             audience_rect: None,
             output: Output::Window,
             choosing_output: None,
@@ -583,8 +587,13 @@ impl DtShowApp {
             }
             if let Some((item, path, app)) = want {
                 let slide = self.live.current.map_or(1, |c| c.step + 1);
-                self.slideshow
-                    .start(path, app, slide, self.deck_placement());
+                let place = self.deck_placement();
+                log::info!(
+                    "{} chiếu {} từ slide {slide}, {place:?}",
+                    app.name(),
+                    path.display()
+                );
+                self.slideshow.start(path, app, slide, place);
                 self.in_app = Some(InApp {
                     item,
                     app,
@@ -622,6 +631,11 @@ impl DtShowApp {
                 }
             }
             Phase::Ended => {
+                log::info!(
+                    "{} kết thúc trình chiếu ở slide {:?}",
+                    app.name(),
+                    state.slide
+                );
                 self.in_app = None;
                 self.in_app_off = Some(item);
                 platform::activate_app();
@@ -642,6 +656,8 @@ impl DtShowApp {
                 }
             }
             Phase::Failed(e) => {
+                log::warn!("{} không chiếu được: {e}", app.name());
+                self.deck_error = Some((item, format!("{}: {e}", app.name())));
                 self.in_app = None;
                 self.in_app_off = Some(item);
                 platform::activate_app();
@@ -1315,6 +1331,14 @@ impl DtShowApp {
                         self.check_updates();
                         ui.close();
                     }
+                    if ui
+                        .button("Mở nhật ký…")
+                        .on_hover_text("Tệp ghi lại lỗi trên máy này; gửi kèm khi cần hỗ trợ")
+                        .clicked()
+                    {
+                        platform::reveal_log();
+                        ui.close();
+                    }
                     ui.separator();
                     if ui.button("Chương trình mẫu").clicked() {
                         self.show = crate::demo::demo_show();
@@ -1792,13 +1816,28 @@ impl DtShowApp {
                         } else {
                             Color32::from_gray(165)
                         }));
+                        if let Some((_, e)) =
+                            self.deck_error.as_ref().filter(|(id, _)| *id == item.id)
+                        {
+                            ui.label(
+                                RichText::new(format!("Lần chiếu trước lỗi: {e}"))
+                                    .size(12.0)
+                                    .color(Color32::from_rgb(235, 90, 90)),
+                            );
+                        }
                     }
                     let error = self
                         .media
                         .error(&MediaKey::pdf_page(path, 0, false))
                         .map(str::to_owned);
                     let status = if self.media.converting(path) {
-                        RichText::new("Đang chuyển sang PDF… (lần sau mở ngay)").weak()
+                        RichText::new(if cfg!(target_os = "macos") {
+                            "Đang chuyển sang PDF… (lần sau mở ngay). Nếu PowerPoint, Word hay \
+                             Excel hỏi quyền truy cập thư mục, bấm Cho phép (Grant Access)."
+                        } else {
+                            "Đang chuyển sang PDF… (lần sau mở ngay)"
+                        })
+                        .weak()
                     } else if let Some(e) = error {
                         RichText::new(e).color(Color32::from_rgb(235, 90, 90))
                     } else {

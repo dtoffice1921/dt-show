@@ -77,7 +77,10 @@ fn missing_app_message(kind: DocKind, ext: &str) -> String {
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct MacApp {
+    /// Short name for messages.
     name: &'static str,
+    /// Name on disk and in AppleScript (`tell application "…"`).
+    app: &'static str,
     bundle: &'static str,
     family: Family,
 }
@@ -94,23 +97,40 @@ enum Family {
 /// The apps that can convert a kind of document, best first.
 #[cfg(target_os = "macos")]
 fn mac_apps(kind: DocKind) -> [MacApp; 2] {
-    let app = |name, bundle, family| MacApp {
+    let ms = |name, app, bundle, family| MacApp {
         name,
+        app,
         bundle,
         family,
     };
+    let iwork = |name, bundle| MacApp {
+        name,
+        app: name,
+        bundle,
+        family: Family::IWork,
+    };
     match kind {
         DocKind::Slides => [
-            app("PowerPoint", "com.microsoft.Powerpoint", Family::PowerPoint),
-            app("Keynote", "com.apple.iWork.Keynote", Family::IWork),
+            ms(
+                "PowerPoint",
+                "Microsoft PowerPoint",
+                "com.microsoft.Powerpoint",
+                Family::PowerPoint,
+            ),
+            iwork("Keynote", "com.apple.iWork.Keynote"),
         ],
         DocKind::Text => [
-            app("Word", "com.microsoft.Word", Family::Word),
-            app("Pages", "com.apple.iWork.Pages", Family::IWork),
+            ms("Word", "Microsoft Word", "com.microsoft.Word", Family::Word),
+            iwork("Pages", "com.apple.iWork.Pages"),
         ],
         DocKind::Sheet => [
-            app("Excel", "com.microsoft.Excel", Family::Excel),
-            app("Numbers", "com.apple.iWork.Numbers", Family::IWork),
+            ms(
+                "Excel",
+                "Microsoft Excel",
+                "com.microsoft.Excel",
+                Family::Excel,
+            ),
+            iwork("Numbers", "com.apple.iWork.Numbers"),
         ],
     }
 }
@@ -147,11 +167,10 @@ fn converters(path: &Path, kind: DocKind) -> Vec<Converter> {
     {
         let mut apps = mac_apps(kind).to_vec();
         // The app the user opens this kind of file with goes first.
-        let default = crate::platform::default_app(path).unwrap_or_default();
-        apps.sort_by_key(|a| !a.bundle.eq_ignore_ascii_case(&default));
+        apps.sort_by_key(|a| !crate::platform::is_default_app(path, a.bundle, a.app));
         list.extend(
             apps.into_iter()
-                .filter(|a| crate::platform::app_installed(a.bundle))
+                .filter(|a| crate::platform::app_installed(a.bundle, a.app))
                 .map(Converter::Mac),
         );
     }
@@ -219,10 +238,24 @@ fn libreoffice_export(soffice: &Path, path: &Path, work: &Path) -> Result<PathBu
 }
 
 /// Opens the document in the app and exports it as PDF.
+///
+/// The apps are sandboxed. First they write straight into DT Show's cache folder:
+/// iWork gets the folder with the file reference in the Apple event; Microsoft's
+/// apps ask once to "Grant Access" to it. If that leaves no file, they write into
+/// their own container, which they can always do, and DT Show copies the PDF out.
+/// macOS may refuse that copy (data of other apps), hence the order.
 #[cfg(target_os = "macos")]
 fn mac_export(app: MacApp, path: &Path, work: &Path) -> Result<PathBuf, String> {
-    // The apps are sandboxed: their own container is the one folder they can
-    // always write to. Before their first launch it does not exist yet.
+    let fresh = |dir: &Path| dir.join(format!("dtshow-{}.pdf", uuid::Uuid::new_v4().simple()));
+    let direct = fresh(work);
+    let first = run_export(app, path, &direct);
+    if direct.is_file() {
+        return Ok(direct);
+    }
+    log::info!(
+        "{} không ghi được vào bộ nhớ đệm: {first:?}; thử thư mục riêng của ứng dụng",
+        app.name
+    );
     let container = std::env::var_os("HOME")
         .map(PathBuf::from)
         .map(|h| h.join("Library/Containers").join(app.bundle).join("Data"))
@@ -231,23 +264,51 @@ fn mac_export(app: MacApp, path: &Path, work: &Path) -> Result<PathBuf, String> 
                 .into_iter()
                 .find(|d| d.is_dir())
         });
-    let out_dir = container.as_deref().unwrap_or(work);
-    let out = out_dir.join(format!("dtshow-{}.pdf", uuid::Uuid::new_v4().simple()));
+    let Some(dir) = container else {
+        return Err(explain(app, first));
+    };
+    let out = fresh(&dir);
+    let second = run_export(app, path, &out);
+    if !out.is_file() {
+        return Err(explain(app, second));
+    }
+    let copy = fresh(work);
+    match std::fs::copy(&out, &copy) {
+        Ok(_) => {
+            std::fs::remove_file(&out).ok();
+            Ok(copy)
+        }
+        Err(e) if e.raw_os_error() == Some(1) => {
+            std::fs::remove_file(&out).ok();
+            Err(format!(
+                "macOS không cho DT Show đọc tệp PDF do {0} xuất. Lần sau {0} hỏi quyền truy \
+                 cập thư mục thì bấm Cho phép (Grant Access); hoặc bật DT Show trong Cài đặt hệ \
+                 thống › Quyền riêng tư & Bảo mật › Truy cập toàn bộ ổ đĩa. Rồi bấm ⟳ để thử lại.",
+                app.name
+            ))
+        }
+        Err(e) => Err(format!("không đọc được PDF do {} xuất: {e}", app.name)),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn run_export(app: MacApp, path: &Path, out: &Path) -> Result<(), String> {
     let child = Command::new("/usr/bin/osascript")
         .arg("-e")
         .arg(export_script(app))
         .arg(path)
-        .arg(&out)
+        .arg(out)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("không chạy được osascript: {e}"))?;
-    let result = wait(child, app.name);
-    if out.is_file() {
-        return Ok(out);
-    }
-    Err(match result {
+    wait(child, app.name)
+}
+
+#[cfg(target_os = "macos")]
+fn explain(app: MacApp, result: Result<(), String>) -> String {
+    match result {
         // -1743: the user has not allowed DT Show to control the app.
         Err(e) if e.contains("-1743") => format!(
             "Hãy cho phép DT Show điều khiển {}: Cài đặt hệ thống › Quyền riêng tư & Bảo mật › Tự động hoá.",
@@ -255,52 +316,66 @@ fn mac_export(app: MacApp, path: &Path, work: &Path) -> Result<PathBuf, String> 
         ),
         Err(e) => e,
         Ok(()) => format!("{} không xuất được PDF", app.name),
-    })
+    }
 }
 
 /// The export script. Paths travel as arguments, so no quoting is needed. The app
 /// is quit again if the conversion launched it. Microsoft's apps take the output
-/// as an HFS path string.
+/// as an HFS path string. Apps are addressed by name, which works whatever their
+/// bundle identifier.
 #[cfg(target_os = "macos")]
 fn export_script(app: MacApp) -> String {
-    let body = match app.family {
-        Family::IWork => {
-            "set doc to open inFile
-            export doc to outFile as PDF
-            close doc saving no"
-        }
-        Family::PowerPoint => {
+    let (docs, open, save) = match app.family {
+        Family::IWork => (
+            "documents",
+            "set doc to open inFile",
+            "export doc to outFile as PDF",
+        ),
+        Family::PowerPoint => (
+            "presentations",
             "open inFile
-            set doc to active presentation
-            save doc in (outFile as text) as save as PDF
-            close doc saving no"
-        }
-        Family::Word => {
+            set doc to active presentation",
+            "save doc in (outFile as text) as save as PDF",
+        ),
+        Family::Word => (
+            "documents",
             "open inFile
-            set doc to active document
-            save as doc file name (outFile as text) file format format PDF
-            close doc saving no"
-        }
-        Family::Excel => {
+            set doc to active document",
+            "save as doc file name (outFile as text) file format format PDF",
+        ),
+        Family::Excel => (
+            "workbooks",
             "open inFile
-            set doc to active workbook
-            save as doc filename (outFile as text) file format PDF file format
-            close doc saving no"
-        }
+            set doc to active workbook",
+            "save as doc filename (outFile as text) file format PDF file format",
+        ),
     };
+    // Only a document this script opened is closed: one the user already had open
+    // (maybe with unsaved changes) stays. A failed export still cleans up, so a
+    // second attempt starts afresh.
     format!(
         r#"on run argv
     set inFile to POSIX file (item 1 of argv)
     set outFile to POSIX file (item 2 of argv)
-    set wasRunning to application id "{bundle}" is running
+    set wasRunning to application "{app}" is running
     with timeout of 280 seconds
-        tell application id "{bundle}"
-            {body}
+        tell application "{app}"
+            set before to count of {docs}
+            {open}
+            set opened to (count of {docs}) > before
+            try
+                {save}
+            on error msg number num
+                if opened then close doc saving no
+                if not wasRunning then quit
+                error msg number num
+            end try
+            if opened then close doc saving no
             if not wasRunning then quit
         end tell
     end timeout
 end run"#,
-        bundle = app.bundle
+        app = app.app
     )
 }
 

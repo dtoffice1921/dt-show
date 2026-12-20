@@ -151,8 +151,12 @@ test. Edit web pages with prettier formatting (`npx prettier --write src/web/*.h
   in `ui.horizontal`) ratchets the panel to its maximum and squeezes the centre.
   Lay such rows out right-to-left with a `truncate()` label in the rest
   (`path_row`), and never put unwrapped file names in a horizontal row.
-- Find Mac apps by bundle id (`platform::app_installed`), never by a path in
-  /Applications: users install Keynote and Office elsewhere too.
+- Find Mac apps with `platform::app_installed` (bundle id, then name), never by
+  a fixed path: users install Keynote and Office elsewhere, and the owner's Keynote
+  was not found by id.
+- Never read another app's sandbox container (`~/Library/Containers/<other app>`):
+  macOS protects it and the read fails with EPERM. Have the app write where DT
+  Show can read (`convert::mac_export`).
 - Never use a native macOS full-screen Space for the audience window
   (`with_fullscreen` → winit `toggleFullScreen`): on a real Mac it hid the
   operator window and the Dock could not bring it back. `platform::cover_display`

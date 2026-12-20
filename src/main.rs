@@ -23,7 +23,7 @@ mod update;
 use std::path::PathBuf;
 
 fn main() -> eframe::Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    init_log();
     if let Some(code) = selftest::run_if_requested() {
         std::process::exit(code);
     }
@@ -49,4 +49,35 @@ fn main() -> eframe::Result<()> {
 
 fn app_icon() -> egui::IconData {
     eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")).unwrap_or_default()
+}
+
+/// Logs to stderr and to `platform::log_path()`. The previous run's log is kept
+/// as `dt-show.old.log`, so a crash report survives one restart.
+fn init_log() {
+    use std::io::Write;
+    struct Tee(Option<std::fs::File>);
+    impl Write for Tee {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let _ = std::io::stderr().write_all(buf);
+            if let Some(f) = &mut self.0 {
+                let _ = f.write_all(buf);
+            }
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            if let Some(f) = &mut self.0 {
+                let _ = f.flush();
+            }
+            std::io::stderr().flush()
+        }
+    }
+    let file = platform::log_path().and_then(|path| {
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        std::fs::rename(&path, path.with_file_name("dt-show.old.log")).ok();
+        std::fs::File::create(&path).ok()
+    });
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+        .target(env_logger::Target::Pipe(Box::new(Tee(file))))
+        .init();
+    log::info!("DT Show {} khởi động", env!("CARGO_PKG_VERSION"));
 }
