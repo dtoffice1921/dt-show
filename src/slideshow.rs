@@ -9,15 +9,22 @@
 //! when the show has ended, so the playlist can move on.
 //!
 //! Only macOS has the apps; elsewhere `app_for` is `None` and decks show as PDF.
-//! `DT_SHOW_FAKE_SLIDESHOW=<slides>` pretends Keynote plays every deck, so the
-//! operator UI can be developed and screenshotted on Linux.
+//! Which app plays a deck is the item's choice (`DeckPlayer`); `Auto` follows the
+//! Mac's default app for the file. Where the show goes follows DT Show's output:
+//! PowerPoint plays in a window over DT Show's audience window ("Cửa sổ ứng
+//! dụng"), or full screen on the chosen display. Keynote's scripting has no
+//! window mode and no display choice; it always plays full screen.
+//!
+//! `DT_SHOW_FAKE_SLIDESHOW=<slides>` pretends PowerPoint (or Keynote, when the item
+//! asks for it) plays every deck, so the operator UI can be developed and
+//! screenshotted on Linux.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::model::{DocKind, document_kind, extension_of};
+use crate::model::{DeckPlayer, DocKind, document_kind, extension_of};
 
 /// The app that plays a deck.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,43 +41,80 @@ impl App {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    fn bundle_path(self) -> &'static str {
+    pub fn bundle_id(self) -> &'static str {
         match self {
-            App::PowerPoint => "/Applications/Microsoft PowerPoint.app",
-            App::Keynote => "/Applications/Keynote.app",
+            App::PowerPoint => "com.microsoft.Powerpoint",
+            App::Keynote => "com.apple.iWork.Keynote",
         }
+    }
+
+    /// Whether the app can play in a window instead of full screen.
+    pub fn plays_in_window(self) -> bool {
+        self == App::PowerPoint
     }
 }
 
-/// The app that would play `path`: PowerPoint for PowerPoint files when it is
-/// installed, else Keynote (which opens PowerPoint files too). `None` for other
-/// documents, on other platforms, or when neither app is installed.
-pub fn app_for(path: &Path) -> Option<App> {
+/// Where the deck's show goes, in points from the top left of the main screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Placement {
+    /// A window over this rectangle (DT Show's audience window).
+    Window(egui::Rect),
+    /// Full screen on the display with this rectangle.
+    Screen(egui::Rect),
+}
+
+impl Placement {
+    /// Script arguments after the path and slide: mode, x, y, width, height.
+    fn args(self) -> [String; 5] {
+        let (mode, r) = match self {
+            Placement::Window(r) => ("window", r),
+            Placement::Screen(r) => ("screen", r),
+        };
+        [
+            mode.to_string(),
+            format!("{:.0}", r.min.x),
+            format!("{:.0}", r.min.y),
+            format!("{:.0}", r.width()),
+            format!("{:.0}", r.height()),
+        ]
+    }
+}
+
+/// The app that plays `path` for the item's `choice`, if it is installed. `Auto`
+/// tries the Mac's default app for the file first, then PowerPoint, then Keynote
+/// (which opens PowerPoint files too). `None` for other documents, on other
+/// platforms, or when no suitable app is installed.
+pub fn app_for(path: &Path, choice: DeckPlayer) -> Option<App> {
     let ext = extension_of(path);
     if document_kind(&ext) != Some(DocKind::Slides) {
         return None;
     }
     if fake_slides().is_some() {
-        return Some(App::Keynote);
+        return Some(match choice {
+            DeckPlayer::Keynote => App::Keynote,
+            _ => App::PowerPoint,
+        });
     }
-    let candidates: &[App] = match ext.as_str() {
-        "key" => &[App::Keynote],
-        "odp" => &[],
-        _ => &[App::PowerPoint, App::Keynote],
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let candidates = match ext.as_str() {
+        "key" => vec![App::Keynote],
+        "odp" => vec![],
+        _ => match choice {
+            DeckPlayer::PowerPoint => vec![App::PowerPoint],
+            DeckPlayer::Keynote => vec![App::Keynote],
+            DeckPlayer::Auto => {
+                let mut list = vec![App::PowerPoint, App::Keynote];
+                let default = crate::platform::default_app(path).unwrap_or_default();
+                list.sort_by_key(|a| !a.bundle_id().eq_ignore_ascii_case(&default));
+                list
+            }
+        },
     };
-    #[cfg(target_os = "macos")]
-    {
-        candidates
-            .iter()
-            .copied()
-            .find(|a| Path::new(a.bundle_path()).exists())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = candidates;
-        None
-    }
+    candidates
+        .into_iter()
+        .find(|a| crate::platform::app_installed(a.bundle_id()))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -99,6 +143,7 @@ enum Cmd {
         path: PathBuf,
         app: App,
         slide: usize,
+        place: Placement,
     },
     Next,
     Prev,
@@ -171,14 +216,19 @@ impl Slideshow {
         self.state.lock().map(|s| s.clone()).unwrap_or_default()
     }
 
-    /// Opens `path` in `app` and plays it from `slide` (1-based).
-    pub fn start(&self, path: PathBuf, app: App, slide: usize) {
+    /// Opens `path` in `app` and plays it from `slide` (1-based) at `place`.
+    pub fn start(&self, path: PathBuf, app: App, slide: usize, place: Placement) {
         if let Ok(mut s) = self.state.lock() {
             s.phase = Phase::Starting;
             s.deck = Some((path.clone(), app));
             s.slide = None;
         }
-        let _ = self.tx.send(Cmd::Start { path, app, slide });
+        let _ = self.tx.send(Cmd::Start {
+            path,
+            app,
+            slide,
+            place,
+        });
     }
 
     pub fn next(&self) {
@@ -226,8 +276,14 @@ fn worker(
             Duration::from_secs(3600)
         };
         match rx.recv_timeout(wait) {
-            Ok(Cmd::Start { path, app, slide }) => {
-                let args = [path.to_string_lossy().into_owned(), slide.to_string()];
+            Ok(Cmd::Start {
+                path,
+                app,
+                slide,
+                place,
+            }) => {
+                let mut args = vec![path.to_string_lossy().into_owned(), slide.to_string()];
+                args.extend(place.args());
                 app_of_deck = Some(app);
                 match runner.run(app, Script::Start, &args) {
                     Ok(_) => {
@@ -346,9 +402,19 @@ end if
 return "stopped""#
         }
         (App::PowerPoint, Script::Start) => {
+            // argv: path, slide, "window" or "screen", then x, y, width, height of
+            // the target in points from the top left of the main screen. The full
+            // screen show opens on the display that holds the deck's window, so
+            // the window moves there first. Placement is best effort: a failure
+            // there must not stop the show.
             r#"on run argv
     set p to item 1 of argv
     set n to (item 2 of argv) as integer
+    set mode to item 3 of argv
+    set x to (item 4 of argv) as integer
+    set y to (item 5 of argv) as integer
+    set w to (item 6 of argv) as integer
+    set h to (item 7 of argv) as integer
     tell application "Microsoft PowerPoint"
         activate
         open (POSIX file p)
@@ -356,13 +422,33 @@ return "stopped""#
         set total to count of slides of pres
         if n > total then set n to total
         if n < 1 then set n to 1
+        try
+            set left position of document window 1 to x + 40
+            set top of document window 1 to y + 40
+        end try
         set ss to slide show settings of pres
         try
             set range type of ss to slide show range
             set starting slide of ss to n
             set ending slide of ss to total
         end try
+        try
+            if mode is "window" then
+                set show type of ss to slide show type window
+            else
+                set show type of ss to slide show type speaker
+            end if
+        end try
         run slide show ss
+        if mode is "window" then
+            try
+                set sw to slide show window 1
+                set left position of sw to x
+                set top of sw to y
+                set width of sw to w
+                set height of sw to h
+            end try
+        end if
     end tell
 end run"#
         }
@@ -508,11 +594,23 @@ mod tests {
 
     #[test]
     fn only_decks_have_a_player_and_never_off_the_mac() {
-        assert_eq!(app_for(Path::new("a.docx")), None);
-        assert_eq!(app_for(Path::new("a.pdf")), None);
-        if !cfg!(target_os = "macos") {
-            assert_eq!(app_for(Path::new("a.pptx")), None);
+        for choice in DeckPlayer::ALL {
+            assert_eq!(app_for(Path::new("a.docx"), choice), None);
+            assert_eq!(app_for(Path::new("a.pdf"), choice), None);
+            if !cfg!(target_os = "macos") {
+                assert_eq!(app_for(Path::new("a.pptx"), choice), None);
+            }
         }
+    }
+
+    #[test]
+    fn placement_travels_as_whole_points() {
+        let r = egui::Rect::from_min_size(egui::pos2(1440.0, -12.4), egui::vec2(1920.0, 1080.6));
+        assert_eq!(
+            Placement::Screen(r).args(),
+            ["screen", "1440", "-12", "1920", "1081"].map(String::from)
+        );
+        assert_eq!(Placement::Window(r).args()[0], "window");
     }
 
     type Calls = Arc<Mutex<Vec<(Script, Vec<String>)>>>;
@@ -566,7 +664,13 @@ mod tests {
             },
             || {},
         );
-        show.start("/tmp/deck.pptx".into(), App::PowerPoint, 2);
+        let window = egui::Rect::from_min_size(egui::pos2(100.0, 80.0), egui::vec2(1280.0, 720.0));
+        show.start(
+            "/tmp/deck.pptx".into(),
+            App::PowerPoint,
+            2,
+            Placement::Window(window),
+        );
         let s = wait_for(&show, |s| s.slide == Some(2));
         assert_eq!(s.phase, Phase::Playing, "đang chiếu sau khi app hiện slide");
         show.next();
@@ -576,7 +680,12 @@ mod tests {
         let calls = calls.lock().unwrap();
         assert_eq!(
             calls[0],
-            (Script::Start, vec!["/tmp/deck.pptx".into(), "2".into()])
+            (
+                Script::Start,
+                ["/tmp/deck.pptx", "2", "window", "100", "80", "1280", "720"]
+                    .map(String::from)
+                    .to_vec()
+            )
         );
         assert!(calls.iter().any(|c| c.0 == Script::Next));
         assert_eq!(
@@ -597,7 +706,13 @@ mod tests {
             },
             || {},
         );
-        show.start("/tmp/deck.key".into(), App::Keynote, 1);
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1920.0, 1080.0));
+        show.start(
+            "/tmp/deck.key".into(),
+            App::Keynote,
+            1,
+            Placement::Screen(screen),
+        );
         wait_for(&show, |s| s.phase == Phase::Playing);
         show.stop();
         std::thread::sleep(Duration::from_millis(800));

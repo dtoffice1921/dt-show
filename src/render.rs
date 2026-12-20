@@ -515,13 +515,30 @@ fn fit_image(rect: Rect, img: Vec2, fit: Fit) -> (Rect, Rect) {
     }
 }
 
+/// A centred note inside `rect`, wrapped to its width and clipped to it, so a long
+/// message never spills over a neighbouring preview.
+pub fn note(painter: &Painter, rect: Rect, msg: &str, size: f32, color: Color32) {
+    let mut job = egui::text::LayoutJob::simple(
+        msg.to_owned(),
+        FontId::proportional(size),
+        color,
+        (rect.width() - 24.0).max(40.0),
+    );
+    job.halign = egui::Align::Center;
+    let galley = painter.layout_job(job);
+    let top = (rect.center().y - galley.size().y / 2.0).max(rect.top());
+    painter
+        .with_clip_rect(rect.intersect(painter.clip_rect()))
+        .galley(pos2(rect.center().x, top), galley, Color32::WHITE);
+}
+
 fn hint(painter: &Painter, rect: Rect, msg: &str, alpha: f32) {
     let size = (rect.height() / 18.0).clamp(10.0, 28.0);
-    painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
+    note(
+        painter,
+        rect,
         msg,
-        FontId::proportional(size),
+        size,
         Color32::from_gray(160).gamma_multiply(alpha),
     );
 }

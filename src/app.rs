@@ -11,14 +11,14 @@ use egui::{
 use crate::live::{Live, MAX_ZOOM, Stroke, Tool, format_duration, format_remaining};
 use crate::media::{Media, MediaKey};
 use crate::model::{
-    AUDIO_EXTENSIONS, Corner, Cursor, DocKind, FILE_EXTENSION, Fit, Item, ItemKind, ItemMusic,
-    PageView, Show, TransitionKind, UNSUPPORTED_MEDIA, document_kind, extension_of,
+    AUDIO_EXTENSIONS, Corner, Cursor, DeckPlayer, DocKind, FILE_EXTENSION, Fit, Item, ItemKind,
+    ItemMusic, PageView, Show, TransitionKind, UNSUPPORTED_MEDIA, document_kind, extension_of,
     file_dialog_filters, first_presentable, next_cursor, prev_cursor, rotated_size,
 };
 use crate::platform::{self, MenuAction, NativeMenu, SHORTCUT};
 use crate::remote::{ItemInfo, ListEntry, RemoteCmd, RemoteServer, Snapshot};
 use crate::render::{self, Audience, fit_canvas, paint_item, paint_program, preview_frame};
-use crate::slideshow::{self, Phase, Slideshow};
+use crate::slideshow::{self, Phase, Placement, Slideshow};
 use crate::update::{self, Status as UpdateStatus, Updater};
 
 const LIVE_RED: Color32 = Color32::from_rgb(232, 60, 50);
@@ -69,6 +69,8 @@ enum StartFrom {
 struct InApp {
     item: uuid::Uuid,
     app: slideshow::App,
+    /// DT Show has taken the front back once the show was up on another screen.
+    refocused: bool,
 }
 
 pub struct DtShowApp {
@@ -86,6 +88,11 @@ pub struct DtShowApp {
     /// The live item whose app show ended or failed: it stays a still PDF until
     /// it is taken again.
     in_app_off: Option<uuid::Uuid>,
+    /// The deck already told that its app cannot play in a window.
+    window_notice: Option<uuid::Uuid>,
+    /// Last place of the audience window in "Cửa sổ ứng dụng" mode, where
+    /// PowerPoint's windowed show goes.
+    audience_rect: Option<egui::Rect>,
     /// Where the audience window goes; chosen each time a show starts.
     output: Output,
     /// The "Chiếu ra đâu?" chooser is open; starts this when a choice is made.
@@ -141,6 +148,8 @@ impl DtShowApp {
             update_window: false,
             in_app: None,
             in_app_off: None,
+            window_notice: None,
+            audience_rect: None,
             output: Output::Window,
             choosing_output: None,
             output_chosen: false,
@@ -489,6 +498,7 @@ impl DtShowApp {
         let ItemKind::Pdf {
             path,
             play_in_app: true,
+            player,
             ..
         } = &item.kind
         else {
@@ -497,7 +507,36 @@ impl DtShowApp {
         if self.in_app_off == Some(item.id) {
             return None;
         }
-        Some((item.id, path.clone(), slideshow::app_for(path)?))
+        Some((item.id, path.clone(), slideshow::app_for(path, *player)?))
+    }
+
+    /// Where the app's show goes: over the audience window, or full screen on the
+    /// chosen display.
+    fn deck_placement(&self) -> Placement {
+        let fallback = || {
+            let screen = self
+                .displays
+                .iter()
+                .find(|d| Some(d.id) == platform::operator_display())
+                .or(self.displays.first())
+                .map(|d| d.rect)
+                .filter(|r| r.area() > 0.0)
+                .unwrap_or(egui::Rect::from_min_size(
+                    pos2(0.0, 0.0),
+                    vec2(1440.0, 900.0),
+                ));
+            let size = vec2(1280.0, 720.0).min(screen.size() * 0.8);
+            egui::Rect::from_center_size(screen.center(), size)
+        };
+        match self.output {
+            Output::Window => Placement::Window(self.audience_rect.unwrap_or_else(fallback)),
+            Output::Screen(id) => Placement::Screen(
+                self.display(id)
+                    .map(|d| d.rect)
+                    .filter(|r| r.area() > 0.0)
+                    .unwrap_or_else(fallback),
+            ),
+        }
     }
 
     /// Next and Previous go to the app while it plays (or is opening) the deck.
@@ -520,7 +559,23 @@ impl DtShowApp {
         if self.in_app_off.is_some() && self.in_app_off != live_id {
             self.in_app_off = None;
         }
-        let want = self.deck_for_app();
+        let want = match self.deck_for_app() {
+            // Keynote only plays full screen, which would cover the operator's
+            // screen in window mode: the deck shows as stills instead.
+            Some((item, _, app)) if self.output == Output::Window && !app.plays_in_window() => {
+                if self.window_notice != Some(item) {
+                    self.window_notice = Some(item);
+                    self.notify(format!(
+                        "{} chỉ chiếu được toàn màn hình, nên với \"Cửa sổ ứng dụng\" DT Show \
+                         chiếu ảnh tĩnh. Muốn có hiệu ứng: chọn Chiếu ra màn hình khác, \
+                         hoặc chọn PowerPoint ở mục này.",
+                        app.name()
+                    ));
+                }
+                None
+            }
+            want => want,
+        };
         if want.as_ref().map(|w| w.0) != self.in_app.as_ref().map(|d| d.item) {
             if self.in_app.take().is_some() {
                 self.slideshow.stop();
@@ -528,12 +583,29 @@ impl DtShowApp {
             }
             if let Some((item, path, app)) = want {
                 let slide = self.live.current.map_or(1, |c| c.step + 1);
-                self.slideshow.start(path, app, slide);
-                self.in_app = Some(InApp { item, app });
+                self.slideshow
+                    .start(path, app, slide, self.deck_placement());
+                self.in_app = Some(InApp {
+                    item,
+                    app,
+                    refocused: false,
+                });
             }
         }
-        let Some(deck) = &self.in_app else { return };
+        let Some(deck) = &mut self.in_app else { return };
         let (item, app) = (deck.item, deck.app);
+        // PowerPoint's show on another screen stays up while DT Show is in front,
+        // so the operator keeps the run sheet and the keys. On the operator's own
+        // screen, or in window mode, the app keeps the front.
+        if !deck.refocused && self.slideshow.state().phase == Phase::Playing {
+            deck.refocused = true;
+            if let Output::Screen(id) = self.output
+                && app == slideshow::App::PowerPoint
+                && platform::operator_display().is_some_and(|op| op != id)
+            {
+                platform::activate_app();
+            }
+        }
         let state = self.slideshow.state();
         let pages = self
             .live
@@ -1312,16 +1384,28 @@ impl DtShowApp {
                 } else {
                     "Hỏi khi bắt đầu chiếu".into()
                 };
-                egui::ComboBox::from_id_salt("output")
-                    .selected_text(current)
-                    .width(190.0)
-                    .show_ui(ui, |ui| {
-                        for o in choices {
-                            ui.selectable_value(&mut output, o, self.output_label(o));
-                        }
-                    })
-                    .response
-                    .on_hover_text("Đổi được cả khi đang chiếu");
+                // Leave room for the buttons on the right; a long choice is cut
+                // with "…" instead of running under them.
+                let right = if self.remote.is_running() {
+                    300.0
+                } else {
+                    230.0
+                };
+                let width = (ui.available_width() - right).clamp(90.0, 190.0);
+                ui.scope(|ui| {
+                    ui.set_max_width(width);
+                    egui::ComboBox::from_id_salt("output")
+                        .selected_text(current)
+                        .width(width)
+                        .truncate()
+                        .show_ui(ui, |ui| {
+                            for o in choices {
+                                ui.selectable_value(&mut output, o, self.output_label(o));
+                            }
+                        })
+                        .response
+                        .on_hover_text("Đổi được cả khi đang chiếu");
+                });
                 if output != self.output {
                     self.output = output;
                     self.output_chosen = true;
@@ -1529,10 +1613,14 @@ impl DtShowApp {
     }
 
     fn inspector_panel(&mut self, ui: &mut Ui) {
-        egui::Panel::right("inspector")
+        // The id changed when rows that widened the panel to its maximum were
+        // fixed, so the width saved by older versions is not restored. On a small
+        // window the panel may take at most a third of it.
+        let max = (ui.ctx().content_rect().width() * 0.34).clamp(260.0, 480.0);
+        egui::Panel::right("item_panel")
             .resizable(true)
-            .default_size(320.0)
-            .size_range(260.0..=480.0)
+            .default_size(300.0)
+            .size_range(260.0..=max)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
@@ -1625,36 +1713,85 @@ impl DtShowApp {
                     view,
                     rotation,
                     play_in_app,
+                    player,
                 } => {
                     path_row(ui, path, &mut reload);
                     if document_kind(&extension_of(path)) == Some(DocKind::Slides) {
-                        let player = slideshow::app_for(path);
+                        let app = slideshow::app_for(path, *player);
+                        let any_app = DeckPlayer::ALL
+                            .iter()
+                            .any(|&p| slideshow::app_for(path, p).is_some());
                         ui.add_enabled(
-                            player.is_some(),
+                            any_app,
                             egui::Checkbox::new(
                                 play_in_app,
                                 "Chiếu bằng PowerPoint/Keynote (giữ hiệu ứng, video)",
                             ),
                         );
-                        let hint = match player {
-                            Some(app) if *play_in_app => format!(
-                                "{} chiếu slide trên màn khán giả. Kế/Trước, bút trình chiếu và \
-                                 điện thoại vẫn điều khiển; hết slide cuối tự sang mục sau. \
-                                 Logo, chữ chạy của DT Show không hiện trên các slide này.",
-                                app.name()
+                        if any_app && *play_in_app {
+                            ui.horizontal(|ui| {
+                                ui.label("Chiếu bằng:");
+                                let shown = match (*player, app) {
+                                    (DeckPlayer::Auto, Some(a)) => {
+                                        format!("Mặc định của máy ({})", a.name())
+                                    }
+                                    (p, _) => p.label().to_string(),
+                                };
+                                egui::ComboBox::from_id_salt("deck_player")
+                                    .selected_text(shown)
+                                    .show_ui(ui, |ui| {
+                                        for p in DeckPlayer::ALL {
+                                            ui.selectable_value(player, p, p.label());
+                                        }
+                                    });
+                            });
+                        }
+                        let window_mode = self.output == Output::Window;
+                        let (hint, warn) = match app {
+                            Some(app) if *play_in_app && window_mode && !app.plays_in_window() => (
+                                format!(
+                                    "{} chỉ chiếu toàn màn hình. Khi Chiếu ra \"Cửa sổ ứng dụng\", \
+                                     DT Show chiếu ảnh tĩnh; chọn màn hình khác hoặc PowerPoint \
+                                     để có hiệu ứng.",
+                                    app.name()
+                                ),
+                                true,
                             ),
-                            Some(_) => "DT Show chiếu ảnh tĩnh của từng slide, có logo và \
-                                        chữ chạy, không có hiệu ứng hay video."
-                                .into(),
-                            None => "Cài PowerPoint hoặc Keynote (miễn phí) để chiếu có hiệu ứng \
-                                     và video; hiện chiếu ảnh tĩnh."
-                                .into(),
+                            Some(app) if *play_in_app => (
+                                format!(
+                                    "{} chiếu slide {}. Kế/Trước, bút trình chiếu và điện thoại \
+                                     vẫn điều khiển; hết slide cuối tự sang mục sau. Logo, chữ \
+                                     chạy của DT Show không hiện trên các slide này.",
+                                    app.name(),
+                                    if window_mode {
+                                        "trong cửa sổ, đúng chỗ cửa sổ khán giả"
+                                    } else {
+                                        "toàn màn hình trên màn khán giả"
+                                    }
+                                ),
+                                false,
+                            ),
+                            None if *play_in_app && any_app => {
+                                (format!("Máy chưa cài {}.", player.label()), true)
+                            }
+                            Some(_) | None if any_app => (
+                                "DT Show chiếu ảnh tĩnh của từng slide, có logo và chữ chạy, \
+                                 không có hiệu ứng hay video."
+                                    .into(),
+                                false,
+                            ),
+                            _ => (
+                                "Cài PowerPoint hoặc Keynote (miễn phí) để chiếu có hiệu ứng \
+                                 và video; hiện chiếu ảnh tĩnh."
+                                    .into(),
+                                false,
+                            ),
                         };
-                        ui.label(
-                            RichText::new(hint)
-                                .size(12.0)
-                                .color(Color32::from_gray(165)),
-                        );
+                        ui.label(RichText::new(hint).size(12.0).color(if warn {
+                            Color32::from_rgb(242, 182, 50)
+                        } else {
+                            Color32::from_gray(165)
+                        }));
                     }
                     let error = self
                         .media
@@ -2054,9 +2191,21 @@ impl DtShowApp {
         ui.add_space(4.0);
         // Ignore toolbar overflow: lay out inside the panel's real area only.
         let avail = ui.available_rect_before_wrap().intersect(ui.clip_rect());
-        let next_w = (avail.width() * 0.32).clamp(180.0, 420.0);
-        let live_outer =
-            egui::Rect::from_min_max(avail.min, pos2(avail.max.x - next_w - 12.0, avail.max.y));
+        // Side by side; on a narrow centre (small window, wide side panels) the
+        // next item goes under the live preview instead of squeezing it.
+        let narrow = avail.width() < 560.0;
+        let (live_outer, side) = if narrow {
+            let h = (avail.height() * 0.55).min(avail.width() * 9.0 / 16.0 + 70.0);
+            let live = egui::Rect::from_min_max(avail.min, pos2(avail.max.x, avail.min.y + h));
+            let side = egui::Rect::from_min_max(pos2(avail.min.x, live.max.y + 8.0), avail.max);
+            (live, side)
+        } else {
+            let next_w = (avail.width() * 0.32).clamp(180.0, 420.0);
+            let live =
+                egui::Rect::from_min_max(avail.min, pos2(avail.max.x - next_w - 12.0, avail.max.y));
+            let side = egui::Rect::from_min_max(pos2(live.max.x + 12.0, avail.min.y), avail.max);
+            (live, side)
+        };
         let live_canvas = fit_canvas(egui::Rect::from_min_size(
             live_outer.min,
             vec2(
@@ -2087,11 +2236,11 @@ impl DtShowApp {
             },
         );
         if !self.live.presenting {
-            ui.painter().text(
-                live_canvas.center(),
-                Align2::CENTER_CENTER,
+            render::note(
+                ui.painter(),
+                live_canvas,
                 "Chưa chiếu — bấm ▶ Bắt đầu chiếu (F5)",
-                FontId::proportional(18.0),
+                18.0,
                 Color32::from_gray(150),
             );
         } else if self.live.blackout {
@@ -2133,7 +2282,7 @@ impl DtShowApp {
         // Video / sound transport under the live preview.
         let bar = egui::Rect::from_min_max(
             pos2(live_canvas.min.x, live_canvas.max.y + 8.0),
-            pos2(live_canvas.max.x, avail.max.y),
+            pos2(live_canvas.max.x, live_outer.max.y),
         );
         if bar.height() > 24.0 {
             let mut bar_ui = ui.new_child(
@@ -2144,18 +2293,22 @@ impl DtShowApp {
             self.media_bar(&mut bar_ui);
         }
 
-        // Right column: next item + notes.
-        let side = egui::Rect::from_min_max(pos2(live_outer.max.x + 12.0, avail.min.y), avail.max);
+        // Next item + notes: right column, or under the live preview when narrow.
         let mut side_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(side)
                 .layout(Layout::top_down(Align::Min)),
         );
         side_ui.label(RichText::new("KẾ TIẾP").strong().color(NEXT_GREEN));
-        let next_rect = egui::Rect::from_min_size(
-            side_ui.cursor().min,
-            vec2(side.width(), side.width() * 9.0 / 16.0),
-        );
+        let next_w = if narrow {
+            side.width()
+                .min((side.height() - 70.0) * 16.0 / 9.0)
+                .max(120.0)
+        } else {
+            side.width()
+        };
+        let next_rect =
+            egui::Rect::from_min_size(side_ui.cursor().min, vec2(next_w, next_w * 9.0 / 16.0));
         side_ui.allocate_rect(next_rect, Sense::hover());
         side_ui
             .painter()
@@ -2180,11 +2333,11 @@ impl DtShowApp {
                 side_ui.label(RichText::new(title).strong());
             }
             None => {
-                side_ui.painter().text(
-                    next_rect.center(),
-                    Align2::CENTER_CENTER,
+                render::note(
+                    side_ui.painter(),
+                    next_rect,
                     "Hết danh sách",
-                    FontId::proportional(14.0),
+                    14.0,
                     Color32::from_gray(140),
                 );
             }
@@ -2564,7 +2717,9 @@ impl DtShowApp {
         let id = self.audience_id();
         let mut actions = Vec::new();
         let mut close = false;
+        let mut outer = None;
         ctx.show_viewport_immediate(id, builder, |ui, _class| {
+            outer = ui.input(|i| i.viewport().outer_rect);
             let rect = ui.max_rect();
             let canvas = fit_canvas(rect);
             ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
@@ -2588,6 +2743,11 @@ impl DtShowApp {
                 close = true;
             }
         });
+        if covering.is_none()
+            && let Some(r) = outer.filter(|r| r.area() > 0.0)
+        {
+            self.audience_rect = Some(r);
+        }
         match covering {
             Some(id) if !crate::platform::cover_display(id) => {
                 self.output = Output::Window;
@@ -2988,26 +3148,32 @@ fn stage_ui(ui: &mut Ui, s: &Snapshot) {
 }
 
 fn path_row(ui: &mut Ui, path: &mut PathBuf, reload: &mut Option<PathBuf>) {
+    // Buttons first from the right, then the name in the room left, cut with "…":
+    // a row as wide as the panel never widens it.
     ui.horizontal(|ui| {
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        ui.label(RichText::new(name).monospace())
-            .on_hover_text(path.display().to_string());
-        if ui.small_button("Đổi…").clicked() {
-            let picked = if path.is_dir() {
-                rfd::FileDialog::new().pick_folder()
-            } else {
-                rfd::FileDialog::new().pick_file()
-            };
-            if let Some(p) = picked {
-                *path = p;
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.small_button("⟳").on_hover_text("Nạp lại tệp").clicked() {
+                *reload = Some(path.clone());
             }
-        }
-        if ui.small_button("⟳").on_hover_text("Nạp lại tệp").clicked() {
-            *reload = Some(path.clone());
-        }
+            if ui.small_button("Đổi…").clicked() {
+                let picked = if path.is_dir() {
+                    rfd::FileDialog::new().pick_folder()
+                } else {
+                    rfd::FileDialog::new().pick_file()
+                };
+                if let Some(p) = picked {
+                    *path = p;
+                }
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                ui.add(egui::Label::new(RichText::new(name).monospace()).truncate())
+                    .on_hover_text(path.display().to_string());
+            });
+        });
     });
 }
 

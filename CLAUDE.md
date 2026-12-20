@@ -146,6 +146,13 @@ test. Edit web pages with prettier formatting (`npx prettier --write src/web/*.h
   toolchain, so its clippy can find lints a local run does not (Rust 1.100 added
   `chunks_exact_to_as_chunks`). A red CI after a green local clippy is usually
   this: fix the lint, do not pin an old toolchain.
+- A resizable side panel grows to fit its widest row, every frame. A row sized
+  from `available_width()` that ends up a few points wider (a label plus buttons
+  in `ui.horizontal`) ratchets the panel to its maximum and squeezes the centre.
+  Lay such rows out right-to-left with a `truncate()` label in the rest
+  (`path_row`), and never put unwrapped file names in a horizontal row.
+- Find Mac apps by bundle id (`platform::app_installed`), never by a path in
+  /Applications: users install Keynote and Office elsewhere too.
 - Never use a native macOS full-screen Space for the audience window
   (`with_fullscreen` → winit `toggleFullScreen`): on a real Mac it hid the
   operator window and the Dock could not bring it back. `platform::cover_display`

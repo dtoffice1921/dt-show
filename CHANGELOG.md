@@ -4,6 +4,22 @@ Mỗi bản phát hành có một mục `## <phiên bản>`. CI chép mục đó
 phát hành trên GitHub, và nút **Kiểm tra cập nhật** trong DT Show hiện nó cho người
 dùng, nên viết bằng tiếng Việt, ngắn gọn, theo điều người dùng thấy được.
 
+## 0.3.0
+
+- **Chiếu bằng**: mỗi mục trình chiếu chọn được PowerPoint hoặc Keynote. Mặc định
+  dùng ứng dụng bạn đã đặt để mở tệp đó trên Mac (Finder › Lấy thông tin › Mở bằng).
+- Khi **Chiếu ra: Cửa sổ ứng dụng**, PowerPoint chiếu trong một cửa sổ ngay chỗ cửa
+  sổ khán giả, không còn phủ kín màn hình MacBook. Keynote chỉ chiếu được toàn màn
+  hình, nên trong chế độ này DT Show chiếu ảnh tĩnh và báo rõ lý do.
+- Khi chiếu ra màn hình mở rộng, PowerPoint chiếu trên màn hình đó và DT Show trở lại
+  phía trước trên MacBook để bạn vẫn điều khiển.
+- Mở được Word, Excel, PowerPoint bằng chính **Microsoft Office** trên máy, không cần
+  cài LibreOffice. DT Show cũng tìm thấy Keynote, Pages, Numbers, Office ở bất kỳ thư
+  mục nào.
+- Sửa bố cục lệch khi tên tệp dài: tên được cắt gọn "…", thông báo lỗi tự xuống dòng,
+  bảng bên phải không còn tràn; cửa sổ hẹp thì khung **Kế tiếp** nằm dưới khung đang
+  chiếu.
+
 ## 0.2.0
 
 - Chiếu PowerPoint và Keynote **giữ nguyên hiệu ứng, video, âm thanh**: DT Show để

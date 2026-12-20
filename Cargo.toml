@@ -1,6 +1,6 @@
 [package]
 name = "dt-show"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.95"
 description = "DT Show: event presentation for the Mac. Playlist, audience screen, video and music, phone remote and stage display"
@@ -43,8 +43,8 @@ hayro = "0.10"
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.22", default-features = false }
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSError", "NSDictionary", "NSValue", "NSNotification", "NSAutoreleasePool", "NSObject", "NSArray", "NSDate", "NSRunLoop"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication", "NSWindow", "NSScreen", "NSGraphics", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSError", "NSDictionary", "NSValue", "NSNotification", "NSAutoreleasePool", "NSObject", "NSArray", "NSDate", "NSRunLoop", "NSBundle"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication", "NSWindow", "NSScreen", "NSGraphics", "NSWorkspace", "objc2-core-foundation"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFString", "CFURL", "CFDictionary", "CFNumber", "CFBase", "CFCGTypes"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "objc2", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage", "CGPDFDocument", "CGPDFPage", "CGGeometry", "CGDirectDisplay", "CGDisplayConfiguration", "libc"] }
 objc2-image-io = { version = "0.3", default-features = false, features = ["std", "objc2-core-graphics", "CGImageSource"] }

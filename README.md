@@ -12,7 +12,8 @@ nền vẫn ở lại trên laptop của người điều khiển.
 
 - Danh sách phát kéo thả, chia mục theo màu, ghi chú cho từng mục.
 - Mở được PowerPoint, Word, Excel, Keynote, Pages, Numbers, OpenDocument: tự chuyển
-  sang PDF bằng Keynote/Pages/Numbers (miễn phí trên Mac) hoặc LibreOffice.
+  sang PDF bằng ứng dụng có sẵn trên máy (Microsoft PowerPoint/Word/Excel,
+  Keynote/Pages/Numbers) hoặc LibreOffice.
 - Trang A4 dọc chiếu vừa chiều ngang màn hình, cuộn từng đoạn; có xoay trang 90°.
 - Phóng to nội dung bằng trackpad (chụm hai ngón), phím `+` `-` `0`, hoặc chụm ngón
   trên màn hình xem trước của điện thoại.
@@ -86,29 +87,33 @@ them after the selected item. Dropping a `.dtshow` file opens it.
 DT Show does not carry an Office engine (it would not fit in 10 MiB). It asks an app already on
 the Mac to export a PDF, once, and caches it in `~/Library/Caches/DT Show/documents`:
 
-1. **Keynote, Pages or Numbers** (free from the App Store) for `.key` `.pages` `.numbers` and for
-   `.pptx` `.ppt` `.docx` `.doc` `.rtf` `.xlsx` `.xls` `.csv`. The first time, macOS asks whether
-   DT Show may control the app: choose **OK**. If you chose "Don't Allow", turn it back on in
-   System Settings › Privacy & Security › Automation.
-2. **LibreOffice** (free) if the iWork app is missing or cannot open the file, which is
-   usually the case for OpenDocument (`.odp` `.odt` `.ods`).
+1. **Microsoft PowerPoint, Word or Excel**, or **Keynote, Pages or Numbers** (free from the App
+   Store), whichever is installed, wherever it is installed. The Mac's default app for the file
+   (Finder › Get Info › Open with) is tried first. The first time, macOS asks whether DT Show may
+   control the app: choose **OK**. If you chose "Don't Allow", turn it back on in System Settings ›
+   Privacy & Security › Automation.
+2. **LibreOffice** (free) if those are missing or cannot open the file, which is usually the case
+   for OpenDocument (`.odp` `.odt` `.ods`).
 
 **Slide decks keep their animations and videos**: with "Chiếu bằng PowerPoint/Keynote" on (the
 default for `.pptx` `.ppt` `.key` when PowerPoint or Keynote is installed), DT Show has the app play
 the deck itself when it goes live:
 
-- The app shows the deck full screen with every animation, transition, video and sound. DT Show's
-  audience window steps aside and comes back on top for black-out (`B`).
+- The app shows the deck with every animation, transition, video and sound, where DT Show's output
+  goes: full screen on the chosen screen, or, with "Cửa sổ ứng dụng", PowerPoint plays in a window
+  where DT Show's audience window was. DT Show's audience window steps aside and comes back on top
+  for black-out (`B`). On an extended display DT Show takes the front again on the Mac, so the
+  playlist and the keys stay with the operator.
 - Next and Previous in DT Show, a clicker and the phone remote drive the app. The live preview, the
   phone and the stage display follow the slide shown.
 - After the last slide the playlist moves on by itself. If the app stops early (`Esc` in the app),
   DT Show shows the still slide instead.
-- PowerPoint is used for PowerPoint files when installed, otherwise Keynote. The first time, macOS
-  asks whether DT Show may control it (choose **OK**), and PowerPoint may ask to grant access to
-  the folder.
-- Which screen the app presents on and whether it opens its presenter view on the Mac are the app's
-  own settings (PowerPoint: Slide Show › Presenter View; Keynote: Play › Swap Displays). Click DT
-  Show in the Dock to return to the playlist.
+- "Chiếu bằng" picks the app per item. The default follows the Mac's default app for the file,
+  then PowerPoint, then Keynote. The first time, macOS asks whether DT Show may control it (choose
+  **OK**), and PowerPoint may ask to grant access to the folder.
+- Keynote's scripting cannot choose a screen or play in a window: it plays full screen where its own
+  settings say (Play › Swap Displays). With "Cửa sổ ứng dụng" a Keynote deck is shown as stills.
+  Click DT Show in the Dock to return to the playlist.
 
 Turn the option off for a still-image show with DT Show's logo, lower third and ticker on top.
 Text documents and spreadsheets are always shown as pages.
@@ -201,7 +206,7 @@ src/
   live.rs       runtime state: live item, transitions, timers, drawings
   render.rs     paints a 1920×1080 reference frame; shared by the audience screen and previews
   media.rs      still-media cache: worker-thread decoding, document conversion, GPU textures
-  convert.rs    Office/iWork documents to PDF via Keynote/Pages/Numbers or LibreOffice
+  convert.rs    Office/iWork documents to PDF via Office, iWork or LibreOffice
   slideshow.rs  has PowerPoint or Keynote play a deck (AppleScript), follows its slide
   update.rs     "Kiểm tra cập nhật": newest GitHub release, verified DMG, replaces the app
   codec/        images, PDF pages, video posters: macOS frameworks, or image + hayro elsewhere

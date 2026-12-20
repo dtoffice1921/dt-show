@@ -164,6 +164,60 @@ pub fn cover_display(id: u32) -> bool {
     }
 }
 
+/// Whether an app with this bundle identifier is installed. LaunchServices finds it
+/// wherever it lives, not only in /Applications. Cached for a few seconds, as the
+/// inspector asks every frame.
+pub fn app_installed(bundle_id: &str) -> bool {
+    cached(format!("installed {bundle_id}"), || {
+        #[cfg(target_os = "macos")]
+        {
+            mac::app_installed(bundle_id).then(String::new)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    })
+    .is_some()
+}
+
+/// The bundle identifier of the app macOS opens `path` with (Finder › Get Info ›
+/// Open with). Cached per extension for a few seconds.
+pub fn default_app(path: &std::path::Path) -> Option<String> {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    cached(format!("default {ext}"), || {
+        #[cfg(target_os = "macos")]
+        {
+            mac::default_app(path)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    })
+}
+
+fn cached(key: String, look: impl FnOnce() -> Option<String>) -> Option<String> {
+    use std::collections::HashMap;
+    use std::time::{Duration, Instant};
+    type Cache = Mutex<HashMap<String, (Instant, Option<String>)>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some((at, v)) = cache.lock().ok()?.get(&key)
+        && at.elapsed() < Duration::from_secs(5)
+    {
+        return v.clone();
+    }
+    let v = look();
+    if let Ok(mut c) = cache.lock() {
+        c.insert(key, (Instant::now(), v.clone()));
+    }
+    v
+}
+
 /// Brings DT Show to the front, e.g. when PowerPoint's slide show has ended.
 pub fn activate_app() {
     #[cfg(target_os = "macos")]
@@ -472,6 +526,22 @@ mod mac {
             app.setPresentationOptions(options);
         }
         true
+    }
+
+    pub fn app_installed(bundle_id: &str) -> bool {
+        use objc2_app_kit::NSWorkspace;
+        NSWorkspace::sharedWorkspace()
+            .URLForApplicationWithBundleIdentifier(&NSString::from_str(bundle_id))
+            .is_some()
+    }
+
+    pub fn default_app(path: &std::path::Path) -> Option<String> {
+        use objc2_app_kit::NSWorkspace;
+        use objc2_foundation::NSBundle;
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+        let app = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&url)?;
+        let id = NSBundle::bundleWithURL(&app)?.bundleIdentifier()?;
+        Some(id.to_string())
     }
 
     pub fn activate_app() {

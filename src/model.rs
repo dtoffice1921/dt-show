@@ -307,6 +307,10 @@ pub enum ItemKind {
         /// previews. Ignored for other documents.
         #[serde(default = "yes")]
         play_in_app: bool,
+        /// Which app plays the deck. `Auto` follows the Mac's default app for the
+        /// file (Finder › Get Info › Open with).
+        #[serde(default)]
+        player: DeckPlayer,
     },
     Text {
         text: String,
@@ -414,6 +418,7 @@ impl ItemKind {
             view,
             rotation: 0,
             play_in_app: true,
+            player: DeckPlayer::Auto,
         }
     }
 
@@ -465,6 +470,32 @@ impl ItemKind {
             seconds: 300,
             auto_advance: false,
             background: [10, 10, 14],
+        }
+    }
+}
+
+/// The app that plays a slide deck with its animations and videos.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DeckPlayer {
+    /// The app macOS opens the file with, else PowerPoint, else Keynote.
+    #[default]
+    Auto,
+    PowerPoint,
+    Keynote,
+}
+
+impl DeckPlayer {
+    pub const ALL: [DeckPlayer; 3] = [
+        DeckPlayer::Auto,
+        DeckPlayer::PowerPoint,
+        DeckPlayer::Keynote,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            DeckPlayer::Auto => "Ứng dụng mặc định của máy",
+            DeckPlayer::PowerPoint => "PowerPoint",
+            DeckPlayer::Keynote => "Keynote",
         }
     }
 }
@@ -1031,6 +1062,7 @@ mod tests {
                 view: PageView::Page,
                 rotation: 0,
                 play_in_app: true,
+                player: DeckPlayer::Auto,
             }
         );
         let mut item = Item::new("Ảnh", ItemKind::default_text());

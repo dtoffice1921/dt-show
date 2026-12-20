@@ -1,8 +1,9 @@
 //! Converts presentations, text documents and spreadsheets to PDF, so they show and
 //! step like any PDF.
 //!
-//! - macOS: Keynote, Pages or Numbers (Apple's free apps, preinstalled on most Macs)
-//!   through AppleScript, or LibreOffice when it is installed. Nothing ships in the app.
+//! - macOS: whichever is installed of Microsoft PowerPoint, Word or Excel, Keynote,
+//!   Pages or Numbers (Apple's free apps), through AppleScript, or LibreOffice. The
+//!   Mac's default app for the file goes first. Nothing ships in the app.
 //! - Linux development builds: LibreOffice.
 //!
 //! Converting can take seconds, so it runs on its own thread (`media.rs`). Results are
@@ -33,7 +34,7 @@ pub fn to_pdf(path: &Path) -> Result<PathBuf, String> {
         return Ok(cached);
     }
     let mut errors = Vec::new();
-    for converter in converters(kind) {
+    for converter in converters(path, kind) {
         match converter.run(path, &dir) {
             Ok(pdf) => {
                 move_file(&pdf, &cached)?;
@@ -57,33 +58,67 @@ pub fn to_pdf(path: &Path) -> Result<PathBuf, String> {
 }
 
 fn missing_app_message(kind: DocKind, ext: &str) -> String {
-    let app = if cfg!(target_os = "macos") {
-        match kind {
-            DocKind::Slides => "Keynote",
-            DocKind::Text => "Pages",
-            DocKind::Sheet => "Numbers",
-        }
-    } else {
-        "LibreOffice"
-    };
     if cfg!(target_os = "macos") {
+        let apps = match kind {
+            DocKind::Slides => "PowerPoint, Keynote",
+            DocKind::Text => "Word, Pages",
+            DocKind::Sheet => "Excel, Numbers",
+        };
         format!(
-            "Cần {app} (miễn phí trên App Store) hoặc LibreOffice để mở tệp .{ext}. \
+            "Cần {apps} hoặc LibreOffice để mở tệp .{ext}. \
              Hoặc xuất tệp sang PDF rồi thêm tệp PDF."
         )
     } else {
-        format!("Cần cài {app} để mở tệp .{ext}.")
+        format!("Cần cài LibreOffice để mở tệp .{ext}.")
+    }
+}
+
+/// An app that opens a document and exports it as PDF through AppleScript.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MacApp {
+    name: &'static str,
+    bundle: &'static str,
+    family: Family,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Family {
+    IWork,
+    PowerPoint,
+    Word,
+    Excel,
+}
+
+/// The apps that can convert a kind of document, best first.
+#[cfg(target_os = "macos")]
+fn mac_apps(kind: DocKind) -> [MacApp; 2] {
+    let app = |name, bundle, family| MacApp {
+        name,
+        bundle,
+        family,
+    };
+    match kind {
+        DocKind::Slides => [
+            app("PowerPoint", "com.microsoft.Powerpoint", Family::PowerPoint),
+            app("Keynote", "com.apple.iWork.Keynote", Family::IWork),
+        ],
+        DocKind::Text => [
+            app("Word", "com.microsoft.Word", Family::Word),
+            app("Pages", "com.apple.iWork.Pages", Family::IWork),
+        ],
+        DocKind::Sheet => [
+            app("Excel", "com.microsoft.Excel", Family::Excel),
+            app("Numbers", "com.apple.iWork.Numbers", Family::IWork),
+        ],
     }
 }
 
 /// One way to turn a document into a PDF.
 enum Converter {
-    /// Keynote, Pages or Numbers, driven by AppleScript.
     #[cfg(target_os = "macos")]
-    IWork {
-        app: &'static str,
-        bundle: &'static str,
-    },
+    Mac(MacApp),
     LibreOffice(PathBuf),
 }
 
@@ -91,7 +126,7 @@ impl Converter {
     fn name(&self) -> &str {
         match self {
             #[cfg(target_os = "macos")]
-            Converter::IWork { app, .. } => app,
+            Converter::Mac(app) => app.name,
             Converter::LibreOffice(_) => "LibreOffice",
         }
     }
@@ -100,27 +135,28 @@ impl Converter {
     fn run(&self, path: &Path, work: &Path) -> Result<PathBuf, String> {
         match self {
             #[cfg(target_os = "macos")]
-            Converter::IWork { app, bundle } => iwork_export(app, bundle, path, work),
+            Converter::Mac(app) => mac_export(*app, path, work),
             Converter::LibreOffice(soffice) => libreoffice_export(soffice, path, work),
         }
     }
 }
 
-fn converters(kind: DocKind) -> Vec<Converter> {
+fn converters(path: &Path, kind: DocKind) -> Vec<Converter> {
     let mut list = Vec::new();
     #[cfg(target_os = "macos")]
     {
-        let (app, bundle) = match kind {
-            DocKind::Slides => ("Keynote", "com.apple.iWork.Keynote"),
-            DocKind::Text => ("Pages", "com.apple.iWork.Pages"),
-            DocKind::Sheet => ("Numbers", "com.apple.iWork.Numbers"),
-        };
-        if Path::new(&format!("/Applications/{app}.app")).exists() {
-            list.push(Converter::IWork { app, bundle });
-        }
+        let mut apps = mac_apps(kind).to_vec();
+        // The app the user opens this kind of file with goes first.
+        let default = crate::platform::default_app(path).unwrap_or_default();
+        apps.sort_by_key(|a| !a.bundle.eq_ignore_ascii_case(&default));
+        list.extend(
+            apps.into_iter()
+                .filter(|a| crate::platform::app_installed(a.bundle))
+                .map(Converter::Mac),
+        );
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = kind;
+    let _ = (path, kind);
     if let Some(soffice) = find_libreoffice() {
         list.push(Converter::LibreOffice(soffice));
     }
@@ -182,37 +218,24 @@ fn libreoffice_export(soffice: &Path, path: &Path, work: &Path) -> Result<PathBu
     pdf
 }
 
-/// Opens the document in Keynote, Pages or Numbers and exports it as PDF.
+/// Opens the document in the app and exports it as PDF.
 #[cfg(target_os = "macos")]
-fn iwork_export(app: &str, bundle: &str, path: &Path, work: &Path) -> Result<PathBuf, String> {
-    // The iWork apps are sandboxed: their own container is the one folder they can
+fn mac_export(app: MacApp, path: &Path, work: &Path) -> Result<PathBuf, String> {
+    // The apps are sandboxed: their own container is the one folder they can
     // always write to. Before their first launch it does not exist yet.
     let container = std::env::var_os("HOME")
         .map(PathBuf::from)
-        .map(|h| h.join("Library/Containers").join(bundle).join("Data/tmp"))
-        .filter(|d| d.is_dir());
+        .map(|h| h.join("Library/Containers").join(app.bundle).join("Data"))
+        .and_then(|d| {
+            [d.join("tmp"), d.join("Library/Caches"), d]
+                .into_iter()
+                .find(|d| d.is_dir())
+        });
     let out_dir = container.as_deref().unwrap_or(work);
     let out = out_dir.join(format!("dtshow-{}.pdf", uuid::Uuid::new_v4().simple()));
-    // Paths travel as arguments, so no quoting is needed. The app is quit again if
-    // the conversion launched it.
-    let script = format!(
-        r#"on run argv
-    set inFile to POSIX file (item 1 of argv)
-    set outFile to POSIX file (item 2 of argv)
-    set wasRunning to application "{app}" is running
-    with timeout of 280 seconds
-        tell application "{app}"
-            set doc to open inFile
-            export doc to outFile as PDF
-            close doc saving no
-            if not wasRunning then quit
-        end tell
-    end timeout
-end run"#
-    );
     let child = Command::new("/usr/bin/osascript")
         .arg("-e")
-        .arg(script)
+        .arg(export_script(app))
         .arg(path)
         .arg(&out)
         .stdin(Stdio::null())
@@ -220,18 +243,65 @@ end run"#
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("không chạy được osascript: {e}"))?;
-    let result = wait(child, app);
+    let result = wait(child, app.name);
     if out.is_file() {
         return Ok(out);
     }
     Err(match result {
         // -1743: the user has not allowed DT Show to control the app.
         Err(e) if e.contains("-1743") => format!(
-            "Hãy cho phép DT Show điều khiển {app}: Cài đặt hệ thống › Quyền riêng tư & Bảo mật › Tự động hoá."
+            "Hãy cho phép DT Show điều khiển {}: Cài đặt hệ thống › Quyền riêng tư & Bảo mật › Tự động hoá.",
+            app.name
         ),
         Err(e) => e,
-        Ok(()) => format!("{app} không xuất được PDF"),
+        Ok(()) => format!("{} không xuất được PDF", app.name),
     })
+}
+
+/// The export script. Paths travel as arguments, so no quoting is needed. The app
+/// is quit again if the conversion launched it. Microsoft's apps take the output
+/// as an HFS path string.
+#[cfg(target_os = "macos")]
+fn export_script(app: MacApp) -> String {
+    let body = match app.family {
+        Family::IWork => {
+            "set doc to open inFile
+            export doc to outFile as PDF
+            close doc saving no"
+        }
+        Family::PowerPoint => {
+            "open inFile
+            set doc to active presentation
+            save doc in (outFile as text) as save as PDF
+            close doc saving no"
+        }
+        Family::Word => {
+            "open inFile
+            set doc to active document
+            save as doc file name (outFile as text) file format format PDF
+            close doc saving no"
+        }
+        Family::Excel => {
+            "open inFile
+            set doc to active workbook
+            save as doc filename (outFile as text) file format PDF file format
+            close doc saving no"
+        }
+    };
+    format!(
+        r#"on run argv
+    set inFile to POSIX file (item 1 of argv)
+    set outFile to POSIX file (item 2 of argv)
+    set wasRunning to application id "{bundle}" is running
+    with timeout of 280 seconds
+        tell application id "{bundle}"
+            {body}
+            if not wasRunning then quit
+        end tell
+    end timeout
+end run"#,
+        bundle = app.bundle
+    )
 }
 
 /// Waits for a converter, killing it after `TIMEOUT`.

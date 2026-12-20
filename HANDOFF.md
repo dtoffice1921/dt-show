@@ -17,23 +17,23 @@ A Mac presentation app in Rust (egui/eframe) for event operators:
 
 The UI is in Vietnamese.
 
-| Area                                                                                                | Status                    |
-| --------------------------------------------------------------------------------------------------- | ------------------------- |
-| Playlist, sections, notes, `.dtshow` save/open (relative media paths)                               | Done                      |
-| Image, image folder slideshow, PDF (page per step), text, countdown, clock, whiteboard, solid color | Done                      |
-| **Video** (MP4/MOV/M4V) and **audio** (MP3/M4A/AAC/WAV/AIFF/CAF/FLAC)                               | Done, macOS only          |
-| Background music across items, ducking under video, "Phát nền ngay" before the show                 | Done                      |
-| Music attached to any item ("♪ Nhạc kèm"), top-bar "♪ Nhạc" menu, sound output shortcut             | Done                      |
-| Office/iWork/OpenDocument files → PDF via Keynote/Pages/Numbers or LibreOffice, cached              | Done, iWork path untested |
-| PDF page views (whole, halves, fit width) and rotation                                              | Done                      |
-| Zoom to 400%: pinch, ⌘-scroll, keys, toolbar, phone preview pinch/drag                              | Done                      |
-| Transport: pause/play (`K`), seek bar, loop, volume, auto-advance at end                            | Done                      |
-| Transitions (fade/slide/cut), black-out, drawing (pen/highlighter/laser)                            | Done                      |
-| Overlays: logo, lower third, ticker                                                                 | Done                      |
-| Phone remote: live preview, zoom, next/prev/black, pause video, stop music; stage display           | Done                      |
-| Mac app: universal `.app`, DMG, Vietnamese menu bar, Finder/Dock open, quit-with-unsaved prompt     | Done                      |
-| Size: DMG budget 10 MiB enforced in CI                                                              | Done, see numbers below   |
-| Window capture (Keynote/PowerPoint), camera, monitor names                                          | Not started               |
+| Area                                                                                                | Status                  |
+| --------------------------------------------------------------------------------------------------- | ----------------------- |
+| Playlist, sections, notes, `.dtshow` save/open (relative media paths)                               | Done                    |
+| Image, image folder slideshow, PDF (page per step), text, countdown, clock, whiteboard, solid color | Done                    |
+| **Video** (MP4/MOV/M4V) and **audio** (MP3/M4A/AAC/WAV/AIFF/CAF/FLAC)                               | Done, macOS only        |
+| Background music across items, ducking under video, "Phát nền ngay" before the show                 | Done                    |
+| Music attached to any item ("♪ Nhạc kèm"), top-bar "♪ Nhạc" menu, sound output shortcut             | Done                    |
+| Office/iWork/OpenDocument files → PDF via MS Office, iWork or LibreOffice, cached                   | Done, Mac apps untested |
+| PDF page views (whole, halves, fit width) and rotation                                              | Done                    |
+| Zoom to 400%: pinch, ⌘-scroll, keys, toolbar, phone preview pinch/drag                              | Done                    |
+| Transport: pause/play (`K`), seek bar, loop, volume, auto-advance at end                            | Done                    |
+| Transitions (fade/slide/cut), black-out, drawing (pen/highlighter/laser)                            | Done                    |
+| Overlays: logo, lower third, ticker                                                                 | Done                    |
+| Phone remote: live preview, zoom, next/prev/black, pause video, stop music; stage display           | Done                    |
+| Mac app: universal `.app`, DMG, Vietnamese menu bar, Finder/Dock open, quit-with-unsaved prompt     | Done                    |
+| Size: DMG budget 10 MiB enforced in CI                                                              | Done, see numbers below |
+| Window capture (Keynote/PowerPoint), camera, monitor names                                          | Not started             |
 
 ## Audience output
 
@@ -79,15 +79,30 @@ operator asks.
 
 - **Conversion** (`convert.rs`): `Item::from_path` turns any Office/iWork/OpenDocument
   file into a PDF item. The media cache's conversion thread calls `convert::to_pdf`,
-  which tries the matching iWork app, then LibreOffice. On macOS the AppleScript
-  exports into the iWork app's sandbox `tmp` folder and the file is then moved into
+  which tries the installed Mac apps for the kind (`mac_apps`: PowerPoint/Keynote,
+  Word/Pages, Excel/Numbers; the Mac's default app for the file first), then
+  LibreOffice. Apps are found by bundle id through LaunchServices
+  (`platform::app_installed`, `platform::default_app`, cached 5 s), not by path. On
+  macOS the AppleScript (`export_script`) exports into the app's sandbox container
+  (`Data/tmp`, else `Data/Library/Caches`, else `Data`); Microsoft's apps get the
+  output as an HFS path string. The file is then moved into
   `~/Library/Caches/DT Show/documents` (`DT_SHOW_CACHE_DIR` overrides it). Error
   -1743 means the user refused the Automation prompt (`NSAppleEventsUsageDescription`
   in `Info.plist`). Timeout 300 s. The PDF has no animations or media; decks keep
   them by playing in the app (below).
 - **Decks in PowerPoint/Keynote** (`slideshow.rs`, `App::sync_slideshow`): a live
-  `Pdf` item with `play_in_app` (default on) whose file `slideshow::app_for` maps to
-  an installed app is played by that app. A worker thread runs AppleScripts through
+  `Pdf` item with `play_in_app` (default on) whose file `slideshow::app_for(path,
+player)` maps to an installed app is played by that app. `player` (`DeckPlayer`,
+  "Chiếu bằng" in the inspector) is `Auto` (the Mac's default app for the file, then
+  PowerPoint, then Keynote), `PowerPoint` or `Keynote`. `App::deck_placement` passes
+  where to play: `Placement::Window(rect)` (the audience window's last outer rect,
+  `audience_rect`) in "Cửa sổ ứng dụng" mode, `Placement::Screen(rect)` otherwise.
+  PowerPoint's start script moves the deck's window to that screen (its full-screen
+  show opens on the window's screen), sets the show type (window or speaker) and, in
+  window mode, sizes the show window to the rect; each step is in `try`. Keynote's
+  scripting has neither, so a Keynote deck in window mode is shown as stills with a
+  one-time toast (`window_notice`). Once PowerPoint plays on a screen other than the
+  operator's, DT Show activates itself once (`InApp::refocused`). A worker thread runs AppleScripts through
   `osascript`: start at a slide, next, previous, stop, and a poll every 350 ms
   (`playing N` / `stopped` / `done`). The poll sets the live step, so previews, the
   phone and the stage display follow. The audience window is not drawn while the app
@@ -141,13 +156,15 @@ there.
 
 | Check                                                                                     | Where                   | Result                                                       |
 | ----------------------------------------------------------------------------------------- | ----------------------- | ------------------------------------------------------------ |
-| 42 unit tests (model, live, render, codec, convert, slideshow, update, playback, remote)  | Linux                   | Pass                                                         |
+| 43 unit tests (model, live, render, codec, convert, slideshow, update, playback, remote)  | Linux                   | Pass                                                         |
 | Unit tests incl. ImageIO, CoreGraphics PDF and AVFoundation probe                         | macOS CI                | Pass                                                         |
 | `cargo clippy --all-targets`, Linux and `aarch64-apple-darwin`; CI clippy on Rust 1.100   | Linux, CI               | 0 warnings                                                   |
 | Playback UI (transport bar, K, auto-advance, music badge, time left) with the fake player | Linux, Xvfb screenshots | Looks right                                                  |
 | PPTX/DOCX/XLSX through LibreOffice, Width view, zoom, attached music, music menu          | Linux, Xvfb screenshots | Looks right                                                  |
 | Phone page in headless Chromium: preview frames, zoom/pan/pinch reach the audience        | Linux, Playwright       | Pass                                                         |
 | "Chiếu ra đâu?" chooser, window mode, deck played by the fake app to the next item        | Linux, Xvfb screenshots | Looks right                                                  |
+| 1000×650 window with a long deck name: inspector stays put, name cut, notes wrap, stacked | Linux, Xvfb screenshots | Looks right                                                  |
+| Fake PowerPoint in window mode plays; Keynote deck in window mode → stills + toast        | Linux, Xvfb screenshots | Looks right                                                  |
 | Update check against the real GitHub API (no release yet: "Chưa có bản phát hành")        | Linux, Xvfb screenshot  | Pass                                                         |
 | `--self-test-media`: AVPlayer plays fixture video and audio to the end, frames arrive     | macOS CI                | Pass: video 2.00 s, 36 frames, rgb(0, 80, 255); audio 1.45 s |
 | Universal build, DMG, size budget                                                         | macOS CI                | Pass: DMG 6.09 MB                                            |
@@ -159,16 +176,19 @@ there.
 - video on a real second display;
 - background-music ducking by ear;
 - the phone remote over real Wi-Fi, and pinch on a real phone;
-- conversion through Keynote, Pages and Numbers (the AppleScript, the Automation
-  prompt, the sandbox export folder);
+- conversion through Keynote, Pages, Numbers and Microsoft PowerPoint, Word, Excel
+  (the AppleScript, especially Office's `save … as PDF` terms and HFS output path,
+  the Automation prompt, the sandbox export folder), and the LaunchServices lookups;
 - trackpad pinch and two-finger scroll in the live preview and audience window;
 - the update install: download, `.sha256` check, `hdiutil`/`ditto` swap of the
-  bundle in /Applications, relaunch (needs a real release `v0.2.0` and a newer
-  one to update to);
+  bundle in /Applications, relaunch (0.2.0 → 0.3.0 is the first real run);
 - PowerPoint and Keynote driven by the scripts in `slideshow.rs` (start at a slide,
   next/previous, the poll's slide number and end detection, PowerPoint's folder
-  access prompt), which screen each app presents on, and whether DT Show's
-  audience window covers the app's show for black-out;
+  access prompt), PowerPoint's window mode and its `left position`/`top`/`width`/
+  `height` terms, whether moving the deck's window really picks the show's screen,
+  whether PowerPoint's show stays up when DT Show takes the front, which screen
+  Keynote presents on, and whether DT Show's audience window covers the app's show
+  for black-out;
 - the audience window covering a second display and the Mac's own screen
   (`platform::cover_display`): level above the menu bar, menu bar and Dock hidden on
   the main screen, Dock click bringing the operator window back.
@@ -256,7 +276,9 @@ That leaves about 4 MB of headroom under the 10 MiB budget.
    so the DMG was attached by a manual `release_tag` run built from `main`
    (same 0.2.0 code plus the lint, license and `V` fixes). Installs older than
    0.2.0 have no update button and need that DMG once by hand. Ask for a
-   lowercase `v` tag next time.
+   lowercase `v` tag next time. **0.3.0** (Office conversion, "Chiếu bằng",
+   PowerPoint placement, layout fixes from the owner's first real-Mac report) needs
+   its release `v0.3.0`; updating 0.2.0 → 0.3.0 is the first test of the updater.
 3. **Window capture** (show Keynote/PowerPoint/a browser): ScreenCaptureKit,
    `SCStream` frames into the same texture path as video. It needs the Screen
    Recording permission and an `NSScreenCaptureUsageDescription`.
