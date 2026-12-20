@@ -35,6 +35,23 @@ The UI is in Vietnamese.
 | Size: DMG budget 10 MiB enforced in CI                                                              | Done, see numbers below   |
 | Window capture (Keynote/PowerPoint), camera, monitor names                                          | Not started               |
 
+## Audience output
+
+Starting a show (`F5`, "Bắt đầu chiếu", "Chiếu mục này", double-click) opens the
+"Chiếu ra đâu?" chooser (`App::output_chooser`): each extended display by name, full
+screen on the operator's display, or an app window. `Output::Screen(id)` uses the
+macOS `CGDirectDisplayID` from `NSScreen`.
+
+On macOS a covered screen is **not** a native full-screen Space. The first build used
+egui's `with_fullscreen`, which winit turns into `toggleFullScreen`. On a real Mac
+with an extended display, the operator window then disappeared and the Dock did not
+bring it back; only the arrow keys still worked. Now the audience viewport is a
+borderless window that `platform::cover_display` puts at `NSStatusWindowLevel` over
+the screen's frame. On the main screen it also hides the menu bar and Dock
+(presentation options), and `uncover` restores them when the show stops. The Dock
+reopen handler fronts the operator window. Other platforms keep egui's borderless
+full screen by monitor index.
+
 ## Documents, page views and zoom
 
 - **Conversion** (`convert.rs`): `Item::from_path` turns any Office/iWork/OpenDocument
@@ -108,7 +125,10 @@ there.
 - the phone remote over real Wi-Fi, and pinch on a real phone;
 - conversion through Keynote, Pages and Numbers (the AppleScript, the Automation
   prompt, the sandbox export folder);
-- trackpad pinch and two-finger scroll in the live preview and audience window.
+- trackpad pinch and two-finger scroll in the live preview and audience window;
+- the audience window covering a second display and the Mac's own screen
+  (`platform::cover_display`): level above the menu bar, menu bar and Dock hidden on
+  the main screen, Dock click bringing the operator window back.
 
 Do these first on a Mac with a projector or TV.
 
@@ -185,6 +205,7 @@ That leaves about 4 MB of headroom under the 10 MiB budget.
    Recording permission and an `NSScreenCaptureUsageDescription`.
 4. **Camera item**: `AVCaptureSession` + `AVCaptureVideoDataOutput`, same texture path.
    Needs an `NSCameraUsageDescription`.
-5. **Monitor picker by name**: needs `NSScreen` (macOS) until egui exposes monitors.
+5. **Remember the output across launches**: the "Chiếu ra đâu?" choice is kept only
+   while the app runs (there is no preferences file yet).
 6. Video niceties: start/end trim points, fade in/out on the picture, a playlist of
    background tracks.

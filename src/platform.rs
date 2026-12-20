@@ -1,5 +1,6 @@
 //! Platform integration. On macOS: native menu bar, Finder "open document"
-//! events and Dock / Cmd+Q quit handling. Elsewhere these are no-ops.
+//! events, Dock / Cmd+Q quit handling, Dock reopen, and the list of displays the
+//! audience window can cover. Elsewhere these are no-ops or simple stand-ins.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -96,6 +97,78 @@ pub fn open_sound_settings() {
     }
 }
 
+pub const AUDIENCE_TITLE: &str = "DT Show — Khán giả";
+pub const STAGE_TITLE: &str = "DT Show — Màn sân khấu";
+
+/// A screen the audience window can cover.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Display {
+    /// macOS `CGDirectDisplayID`; elsewhere the monitor index.
+    pub id: u32,
+    pub name: String,
+    /// The Mac's own screen (laptop panel, iMac).
+    pub builtin: bool,
+    /// Position and size in points, origin at the top left of the main screen
+    /// (window coordinates). Empty where the OS gives no geometry.
+    pub rect: egui::Rect,
+}
+
+/// The connected screens, the main one (with the menu bar) first. Mirrored
+/// screens count once, as macOS shows them as one.
+pub fn displays() -> Vec<Display> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::displays()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // egui gives no monitor list here; development builds offer two.
+        (0..2)
+            .map(|i| Display {
+                id: i,
+                name: format!("Màn hình {}", i + 1),
+                builtin: i == 0,
+                rect: egui::Rect::NOTHING,
+            })
+            .collect()
+    }
+}
+
+/// The screen the operator window is on.
+pub fn operator_display() -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::operator_display()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Some(0)
+    }
+}
+
+/// Makes the audience window cover screen `id` exactly, above the menu bar, without a
+/// full-screen Space: the operator window keeps its own screen, and the Dock still
+/// brings it back. Covering the main screen also hides the menu bar and Dock.
+/// Cheap when nothing changed. `false` when the screen is gone (unplugged).
+/// Elsewhere egui's borderless full screen does the job and this is a no-op.
+pub fn cover_display(id: u32) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        mac::cover_display(id)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = id;
+        true
+    }
+}
+
+/// Gives the menu bar and Dock back after `cover_display` on the main screen.
+pub fn uncover() {
+    #[cfg(target_os = "macos")]
+    mac::uncover();
+}
+
 /// Label prefix for keyboard shortcuts in the UI.
 pub const SHORTCUT: &str = if cfg!(target_os = "macos") {
     "⌘"
@@ -144,12 +217,22 @@ mod mac {
         AboutMetadata, CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
     };
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyClass, AnyObject, Imp, NSObject, Sel};
+    use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, NSObject, Sel};
     use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-    use objc2_app_kit::{NSApplication, NSApplicationWillFinishLaunchingNotification};
-    use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSUInteger, NSURL};
+    use objc2_app_kit::{
+        NSApplication, NSApplicationPresentationOptions,
+        NSApplicationWillFinishLaunchingNotification, NSScreen, NSStatusWindowLevel, NSWindow,
+        NSWindowCollectionBehavior,
+    };
+    use objc2_core_graphics::CGDisplayIsBuiltin;
+    use objc2_foundation::{
+        NSArray, NSNotification, NSNotificationCenter, NSNumber, NSString, NSUInteger, NSURL,
+    };
 
-    use super::{HAS_UNSAVED_CHANGES, MenuAction, QUIT_REQUESTED, push_opened_file, wake_ui};
+    use super::{
+        AUDIENCE_TITLE, Display, HAS_UNSAVED_CHANGES, MenuAction, QUIT_REQUESTED, STAGE_TITLE,
+        push_opened_file, wake_ui,
+    };
 
     /// Runs the current thread's run loop (and with it the main dispatch queue).
     pub fn run_loop_for(wait: std::time::Duration) {
@@ -225,6 +308,28 @@ mod mac {
             {
                 log::warn!("applicationShouldTerminate: already defined; quit prompt not hooked");
             }
+            type ShouldReopen =
+                unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, Bool) -> Bool;
+            let reopen: Imp =
+                std::mem::transmute::<ShouldReopen, Imp>(application_should_handle_reopen);
+            // BOOL is `bool` ('B') on Apple silicon and `signed char` ('c') on Intel.
+            let types = if cfg!(target_arch = "aarch64") {
+                c"B@:@B"
+            } else {
+                c"c@:@c"
+            };
+            if !objc2::ffi::class_addMethod(
+                class,
+                sel!(applicationShouldHandleReopen:hasVisibleWindows:),
+                reopen,
+                types.as_ptr(),
+            )
+            .as_bool()
+            {
+                log::warn!(
+                    "applicationShouldHandleReopen: already defined; Dock reopen not hooked"
+                );
+            }
         }
     }
 
@@ -261,6 +366,135 @@ mod mac {
         } else {
             TERMINATE_NOW
         }
+    }
+
+    fn screen_id(screen: &NSScreen) -> Option<u32> {
+        let key = NSString::from_str("NSScreenNumber");
+        let number = screen.deviceDescription().objectForKey(&key)?;
+        let number = number.downcast::<NSNumber>().ok()?;
+        Some(number.unsignedIntValue())
+    }
+
+    pub fn displays() -> Vec<Display> {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return Vec::new();
+        };
+        let screens = NSScreen::screens(mtm);
+        // Cocoa puts the origin at the bottom left of the main screen; windows
+        // (winit, egui) at its top left.
+        let main_height = screens.firstObject().map_or(0.0, |s| s.frame().size.height);
+        screens
+            .iter()
+            .filter_map(|screen| {
+                let id = screen_id(&screen)?;
+                let f = screen.frame();
+                let top = main_height - (f.origin.y + f.size.height);
+                Some(Display {
+                    id,
+                    name: screen.localizedName().to_string(),
+                    builtin: CGDisplayIsBuiltin(id),
+                    rect: egui::Rect::from_min_size(
+                        egui::pos2(f.origin.x as f32, top as f32),
+                        egui::vec2(f.size.width as f32, f.size.height as f32),
+                    ),
+                })
+            })
+            .collect()
+    }
+
+    /// winit's windows, minus the audience and stage windows: the operator window.
+    fn operator_window(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
+        let app = NSApplication::sharedApplication(mtm);
+        app.windows().iter().find(|w| {
+            let title = w.title().to_string();
+            title != AUDIENCE_TITLE
+                && title != STAGE_TITLE
+                && w.class().name().to_str() == Ok("WinitWindow")
+        })
+    }
+
+    pub fn operator_display() -> Option<u32> {
+        let mtm = MainThreadMarker::new()?;
+        operator_window(mtm)?.screen().and_then(|s| screen_id(&s))
+    }
+
+    pub fn cover_display(id: u32) -> bool {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return true;
+        };
+        let screens = NSScreen::screens(mtm);
+        let Some(index) = screens.iter().position(|s| screen_id(&s) == Some(id)) else {
+            return false;
+        };
+        let screen = screens.objectAtIndex(index);
+        let app = NSApplication::sharedApplication(mtm);
+        // Created by egui in this frame's `show_viewport_immediate`.
+        let Some(window) = app
+            .windows()
+            .iter()
+            .find(|w| w.title().to_string() == AUDIENCE_TITLE)
+        else {
+            return true;
+        };
+        // Above the menu bar of a second screen, but no full-screen Space: a
+        // Space would take the operator's screen along when "Displays have
+        // separate Spaces" is off, and the Dock could not bring the operator
+        // window back.
+        if window.level() != NSStatusWindowLevel {
+            window.setLevel(NSStatusWindowLevel);
+            window.setCollectionBehavior(
+                NSWindowCollectionBehavior::CanJoinAllSpaces
+                    | NSWindowCollectionBehavior::Stationary
+                    | NSWindowCollectionBehavior::IgnoresCycle
+                    | NSWindowCollectionBehavior::FullScreenAuxiliary,
+            );
+            window.setHasShadow(false);
+        }
+        let frame = screen.frame();
+        if window.frame() != frame {
+            window.setFrame_display(frame, true);
+        }
+        let options = if index == 0 {
+            // HideMenuBar is only valid together with HideDock.
+            NSApplicationPresentationOptions::HideDock
+                | NSApplicationPresentationOptions::HideMenuBar
+        } else {
+            NSApplicationPresentationOptions::Default
+        };
+        if app.presentationOptions() != options {
+            app.setPresentationOptions(options);
+        }
+        true
+    }
+
+    pub fn uncover() {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        if app.presentationOptions() != NSApplicationPresentationOptions::Default {
+            app.setPresentationOptions(NSApplicationPresentationOptions::Default);
+        }
+    }
+
+    /// Clicking the Dock icon brings the operator window back, also when it is
+    /// minimized or behind the audience window.
+    unsafe extern "C-unwind" fn application_should_handle_reopen(
+        _this: *mut AnyObject,
+        _cmd: Sel,
+        _application: *mut AnyObject,
+        _has_visible_windows: Bool,
+    ) -> Bool {
+        if let Some(mtm) = MainThreadMarker::new()
+            && let Some(window) = operator_window(mtm)
+        {
+            if window.isMiniaturized() {
+                window.deminiaturize(None);
+            }
+            window.makeKeyAndOrderFront(None);
+            wake_ui();
+        }
+        Bool::NO
     }
 
     pub fn install_app_delegate() {

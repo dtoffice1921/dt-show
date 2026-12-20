@@ -61,7 +61,7 @@ Windows for development, without video and audio.
 | Video and music  | Hardware-decoded MP4/MOV/M4V and MP3/M4A/WAV/AIFF/FLAC; seek bar, pause (`K`), loop, volume, auto-advance at end                                             |
 | Background music | Plays on under the following items, ducks under videos, can start before the show ("Phát nền ngay")                                                          |
 | Attached music   | Any slide, image or document can carry its own music file ("♪ Nhạc kèm"): volume, loop, keep playing after the item or stop                                  |
-| Audience screen  | Separate window, borderless fullscreen on a chosen monitor; black-out key hides everything, overlays included                                                |
+| Audience screen  | Asked at each start ("Chiếu ra đâu?"): extended display, full screen here, or an app window; switch live; black-out hides everything                         |
 | Transitions      | Fade, slide or cut, per item                                                                                                                                 |
 | Drawing          | Pen, highlighter and laser pointer on the live preview, mirrored on the audience screen                                                                      |
 | Overlays         | Corner logo, speaker lower third and scrolling announcement bar above every item                                                                             |
@@ -92,6 +92,23 @@ the Mac to export a PDF, once, and caches it in `~/Library/Caches/DT Show/docume
 Animations and embedded videos inside a deck are not kept: each slide becomes one still page.
 MKV, AVI, WebM and WMV videos are not supported by macOS; convert them to MP4 (for example with
 HandBrake).
+
+### Where the show goes
+
+Pressing **▶ Bắt đầu chiếu** (`F5`), **▶ Chiếu mục này** or double-clicking an item asks
+**"Chiếu ra đâu?"**, like the Mac's own screen mirroring menu (`Enter` takes the highlighted
+choice, `1` `2` `3` pick one, `Esc` cancels):
+
+1. **Màn hình mở rộng: _TV name_**: the audience sees only the show on the TV or projector; the
+   Mac keeps the playlist, notes and next item. Use this for events. The display must be set to
+   **Extend**, not Mirror, in System Settings › Displays.
+2. **Toàn màn hình**: covers the Mac's own screen. Use it when the Mac mirrors to the TV or there
+   is only one screen. Control with the arrow keys, a clicker or the phone; `Esc` ends the show.
+3. **Cửa sổ ứng dụng**: a normal window to rehearse in, or to share in Zoom, Meet or OBS.
+
+"Chiếu ra" in the top bar shows the choice and changes it during the show. On a screen the
+audience window is a borderless window above the menu bar, not a macOS full-screen Space, so the
+operator window stays on the Mac and clicking the Dock icon brings it to the front.
 
 ### Where the sound comes from
 
@@ -191,8 +208,6 @@ tests/fixtures  tiny media files for tests
 
 - Showing another app's window (Keynote, PowerPoint): ScreenCaptureKit.
 - Camera input: AVCaptureSession.
-- Listing monitors by name in the audience-screen picker. egui does not expose the
-  monitor list yet, so it picks by index.
 - Video and audio on Linux and Windows (development builds only show a notice).
 
 ## License

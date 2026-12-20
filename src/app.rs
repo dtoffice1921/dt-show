@@ -46,6 +46,23 @@ enum Action {
     ZoomReset,
 }
 
+/// Where the audience picture goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Output {
+    /// A normal window: move it, resize it, share it in a video call.
+    Window,
+    /// Covers this screen (`platform::Display::id`), borderless.
+    Screen(u32),
+}
+
+/// What starts once the operator has chosen where to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartFrom {
+    /// The selected item, or the first one.
+    Show,
+    Item(usize),
+}
+
 pub struct DtShowApp {
     show: Show,
     file: Option<PathBuf>,
@@ -54,9 +71,15 @@ pub struct DtShowApp {
     media: Media,
     remote: RemoteServer,
     selected: Option<usize>,
-    /// Monitor index for the audience window (OS order; 1 = second display).
-    audience_monitor: usize,
-    audience_fullscreen: bool,
+    /// Where the audience window goes; chosen each time a show starts.
+    output: Output,
+    /// The "Chiếu ra đâu?" chooser is open; starts this when a choice is made.
+    choosing_output: Option<StartFrom>,
+    /// The operator has picked an output before (it is then suggested again).
+    output_chosen: bool,
+    /// Connected screens, refreshed every few seconds and when the chooser opens.
+    displays: Vec<crate::platform::Display>,
+    displays_at: Option<Instant>,
     stage_window: bool,
     show_qr: bool,
     qr: Option<(String, TextureHandle)>,
@@ -98,8 +121,11 @@ impl DtShowApp {
             media: Media::new(ctx),
             remote: RemoteServer::new(ctx),
             selected: None,
-            audience_monitor: 1,
-            audience_fullscreen: true,
+            output: Output::Window,
+            choosing_output: None,
+            output_chosen: false,
+            displays: Vec::new(),
+            displays_at: None,
             stage_window: false,
             show_qr: false,
             qr: None,
@@ -318,6 +344,7 @@ impl DtShowApp {
     }
 
     fn stop_presenting(&mut self) {
+        crate::platform::uncover();
         self.live.presenting = false;
         self.live.current = None;
         self.live.transition = None;
@@ -347,8 +374,10 @@ impl DtShowApp {
             Action::StartStop => {
                 if self.live.presenting {
                     self.stop_presenting()
+                } else if self.choosing_output.is_some() {
+                    self.choosing_output = None;
                 } else {
-                    self.start_presenting()
+                    self.ask_output(StartFrom::Show)
                 }
             }
             Action::Stop => self.stop_presenting(),
@@ -417,6 +446,219 @@ impl DtShowApp {
         if let Some(t) = target {
             self.live.go_to(&self.show.items, Some(t));
             self.selected = Some(t.index);
+        }
+    }
+
+    /// From the operator UI: while showing, goes live at once; before the show,
+    /// asks where to show first.
+    fn take_or_ask(&mut self, index: usize) {
+        if self.live.presenting {
+            self.go_live(index);
+        } else {
+            self.ask_output(StartFrom::Item(index));
+        }
+    }
+
+    fn ask_output(&mut self, from: StartFrom) {
+        self.refresh_displays(true);
+        self.choosing_output = Some(from);
+    }
+
+    fn refresh_displays(&mut self, now: bool) {
+        let stale = self
+            .displays_at
+            .is_none_or(|at| at.elapsed() > Duration::from_secs(3));
+        if now || stale {
+            self.displays = crate::platform::displays();
+            self.displays_at = Some(Instant::now());
+        }
+    }
+
+    fn display(&self, id: u32) -> Option<&crate::platform::Display> {
+        self.displays.iter().find(|d| d.id == id)
+    }
+
+    /// Screens other than the operator's: TVs, projectors, LED walls.
+    fn extended_displays(&self) -> Vec<crate::platform::Display> {
+        let here = crate::platform::operator_display();
+        self.displays
+            .iter()
+            .filter(|d| Some(d.id) != here)
+            .cloned()
+            .collect()
+    }
+
+    fn output_label(&self, output: Output) -> String {
+        match output {
+            Output::Window => "Cửa sổ ứng dụng".into(),
+            Output::Screen(id) if Some(id) == crate::platform::operator_display() => {
+                "Toàn màn hình (màn hình này)".into()
+            }
+            Output::Screen(id) => match self.display(id) {
+                Some(d) => format!("Màn hình mở rộng: {}", d.name),
+                None => "Màn hình đã ngắt".into(),
+            },
+        }
+    }
+
+    /// The choice Enter takes: the last one if it still exists, else a second
+    /// screen, else full screen here.
+    fn suggested_output(&self) -> Output {
+        let valid = |o: Output| match o {
+            Output::Window => true,
+            Output::Screen(id) => self.display(id).is_some(),
+        };
+        if self.output_chosen && valid(self.output) {
+            return self.output;
+        }
+        if let Some(d) = self.extended_displays().first() {
+            return Output::Screen(d.id);
+        }
+        match crate::platform::operator_display() {
+            Some(id) => Output::Screen(id),
+            None => Output::Window,
+        }
+    }
+
+    fn start_on(&mut self, output: Output, from: StartFrom) {
+        self.output = output;
+        self.output_chosen = true;
+        self.choosing_output = None;
+        match from {
+            StartFrom::Show => self.start_presenting(),
+            StartFrom::Item(i) => self.go_live(i),
+        }
+    }
+
+    /// "Chiếu ra đâu?": like the Mac's own screen mirroring menu, asked each time a
+    /// show starts so nothing has to be set up in advance.
+    fn output_chooser(&mut self, ctx: &egui::Context) {
+        let Some(from) = self.choosing_output else {
+            return;
+        };
+        let extended = self.extended_displays();
+        let here = crate::platform::operator_display();
+        let suggested = self.suggested_output();
+        let mut picked: Option<Output> = None;
+
+        let mut options: Vec<(Output, String, String, bool)> = Vec::new();
+        if extended.is_empty() {
+            options.push((
+                Output::Window,
+                "🖥  Màn hình mở rộng".into(),
+                "Chưa thấy màn hình ngoài. Cắm TV hoặc máy chiếu, rồi chọn \"Mở rộng\" \
+                 (không phải \"Phản chiếu\") trong Cài đặt hệ thống › Màn hình."
+                    .into(),
+                false,
+            ));
+        }
+        for d in &extended {
+            options.push((
+                Output::Screen(d.id),
+                format!("🖥  Màn hình mở rộng: {}", d.name),
+                "Khán giả chỉ thấy nội dung trên màn hình này; máy Mac giữ bảng điều khiển, \
+                 ghi chú và mục kế tiếp. Nên dùng cho sự kiện."
+                    .into(),
+                true,
+            ));
+        }
+        if let Some(id) = here {
+            options.push((
+                Output::Screen(id),
+                "💻  Toàn màn hình".into(),
+                "Phủ kín màn hình này. Dùng khi máy đang phản chiếu sang TV hoặc chỉ có một \
+                 màn hình. Điều khiển bằng phím mũi tên, bút trình chiếu hoặc điện thoại; \
+                 Esc để thoát."
+                    .into(),
+                true,
+            ));
+        }
+        options.push((
+            Output::Window,
+            "🪟  Cửa sổ ứng dụng".into(),
+            "Một cửa sổ kéo và đổi cỡ được: để tập dượt, hoặc để Zoom, Meet, OBS chia sẻ \
+             riêng cửa sổ này."
+                .into(),
+            true,
+        ));
+
+        let modal = egui::Modal::new(egui::Id::unique("output_chooser")).show(ctx, |ui| {
+            ui.set_width(480.0);
+            ui.heading("Chiếu ra đâu?");
+            ui.label(RichText::new("Enter chọn mục được đánh dấu · Esc huỷ").color(Color32::GRAY));
+            ui.add_space(8.0);
+            let mut n = 0;
+            for (output, title, desc, enabled) in &options {
+                let selected = *enabled && *output == suggested;
+                let number = if *enabled {
+                    n += 1;
+                    format!("{n}. ")
+                } else {
+                    String::new()
+                };
+                let frame = egui::Frame::group(ui.style())
+                    .fill(if selected {
+                        Color32::from_rgb(40, 52, 70)
+                    } else {
+                        ui.visuals().faint_bg_color
+                    })
+                    .inner_margin(10.0);
+                let resp = ui
+                    .add_enabled_ui(*enabled, |ui| {
+                        frame
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new(format!("{number}{title}"))
+                                        .strong()
+                                        .size(15.0),
+                                );
+                                ui.label(
+                                    RichText::new(desc)
+                                        .size(12.5)
+                                        .color(Color32::from_gray(190)),
+                                );
+                            })
+                            .response
+                    })
+                    .inner
+                    .interact(Sense::click());
+                if *enabled && resp.clicked() {
+                    picked = Some(*output);
+                }
+                if *enabled {
+                    resp.on_hover_cursor(CursorIcon::PointingHand);
+                }
+                ui.add_space(4.0);
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui.button("Huỷ").clicked() {
+                    self.choosing_output = None;
+                }
+            });
+        });
+
+        let enabled: Vec<Output> = options.iter().filter(|o| o.3).map(|o| o.0).collect();
+        ctx.input_mut(|i| {
+            if i.consume_key(egui::Modifiers::NONE, Key::Enter) {
+                picked = Some(suggested);
+            }
+            for (k, key) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5]
+                .into_iter()
+                .enumerate()
+            {
+                if i.consume_key(egui::Modifiers::NONE, key)
+                    && let Some(&o) = enabled.get(k)
+                {
+                    picked = Some(o);
+                }
+            }
+        });
+        if let Some(output) = picked {
+            self.start_on(output, from);
+        } else if modal.should_close() {
+            self.choosing_output = None;
         }
     }
 
@@ -789,6 +1031,7 @@ impl eframe::App for DtShowApp {
             self.stage_viewport(&ctx);
         }
         self.qr_window(&ctx);
+        self.output_chooser(&ctx);
         self.discard_dialog(&ctx);
         self.toast_ui(&ctx);
 
@@ -904,19 +1147,36 @@ impl DtShowApp {
                     .on_hover_text("Nhạc nền, nhạc kèm mục, loa phát");
 
                 ui.separator();
-                ui.label("Màn khán giả:");
-                egui::ComboBox::from_id_salt("monitor")
-                    .selected_text(format!("Màn hình {}", self.audience_monitor + 1))
+                ui.label("Chiếu ra:");
+                self.refresh_displays(false);
+                let mut output = self.output;
+                let here = crate::platform::operator_display();
+                let mut choices: Vec<Output> = self
+                    .extended_displays()
+                    .iter()
+                    .map(|d| Output::Screen(d.id))
+                    .collect();
+                choices.extend(here.map(Output::Screen));
+                choices.push(Output::Window);
+                let current = if self.output_chosen {
+                    self.output_label(self.output)
+                } else {
+                    "Hỏi khi bắt đầu chiếu".into()
+                };
+                egui::ComboBox::from_id_salt("output")
+                    .selected_text(current)
+                    .width(190.0)
                     .show_ui(ui, |ui| {
-                        for m in 0..4 {
-                            ui.selectable_value(
-                                &mut self.audience_monitor,
-                                m,
-                                format!("Màn hình {}", m + 1),
-                            );
+                        for o in choices {
+                            ui.selectable_value(&mut output, o, self.output_label(o));
                         }
-                    });
-                ui.checkbox(&mut self.audience_fullscreen, "Toàn màn hình");
+                    })
+                    .response
+                    .on_hover_text("Đổi được cả khi đang chiếu");
+                if output != self.output {
+                    self.output = output;
+                    self.output_chosen = true;
+                }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let remote_on = self.remote.is_running();
@@ -1114,7 +1374,7 @@ impl DtShowApp {
                 self.move_item(from, to);
             }
             if let Some(i) = go_live {
-                self.go_live(i);
+                self.take_or_ask(i);
             }
         });
     }
@@ -1456,7 +1716,7 @@ impl DtShowApp {
             self.media.playback.stop_music();
         }
         if go {
-            self.go_live(idx);
+            self.take_or_ask(idx);
         }
         if duplicate {
             let mut copy = self.show.items[idx].clone();
@@ -1902,7 +2162,7 @@ impl DtShowApp {
     }
 
     fn audience_id(&self) -> ViewportId {
-        ViewportId::from_hash_of(("audience", self.audience_monitor, self.audience_fullscreen))
+        ViewportId::from_hash_of(("audience", self.output))
     }
 
     /// Sends what the audience sees to phones showing the preview: on every change
@@ -2075,14 +2335,27 @@ impl DtShowApp {
     /// Audience window: only the program output, nothing else.
     fn audience_window(&mut self, ctx: &egui::Context) -> Vec<Action> {
         let mut builder = ViewportBuilder::default()
-            .with_title("DT Show — Khán giả")
+            .with_title(crate::platform::AUDIENCE_TITLE)
             .with_inner_size([1280.0, 720.0])
             .with_min_inner_size([320.0, 180.0]);
-        if self.audience_fullscreen {
-            builder = builder
-                .with_monitor(self.audience_monitor)
-                .with_fullscreen(true)
-                .with_decorations(false);
+        let covering = match self.output {
+            Output::Window => None,
+            Output::Screen(id) => Some(id),
+        };
+        if let Some(id) = covering {
+            builder = builder.with_decorations(false);
+            if cfg!(target_os = "macos") {
+                // A plain borderless window over the screen, kept there by
+                // `platform::cover_display`; no full-screen Space.
+                if let Some(d) = self.display(id) {
+                    builder = builder
+                        .with_position(d.rect.min)
+                        .with_inner_size(d.rect.size())
+                        .with_resizable(false);
+                }
+            } else {
+                builder = builder.with_monitor(id as usize).with_fullscreen(true);
+            }
         }
         let id = self.audience_id();
         let mut actions = Vec::new();
@@ -2100,7 +2373,7 @@ impl DtShowApp {
                 Audience::Public,
             );
             let resp = ui.allocate_rect(rect, Sense::click_and_drag());
-            if resp.hovered() && self.audience_fullscreen {
+            if resp.hovered() && covering.is_some() {
                 ui.ctx().set_cursor_icon(CursorIcon::None);
             }
             // Pinch on the trackpad works here too (e.g. mirrored displays).
@@ -2111,6 +2384,14 @@ impl DtShowApp {
                 close = true;
             }
         });
+        match covering {
+            Some(id) if !crate::platform::cover_display(id) => {
+                self.output = Output::Window;
+                self.notify("Màn hình chiếu đã ngắt: chuyển sang cửa sổ ứng dụng");
+            }
+            Some(_) => {}
+            None => crate::platform::uncover(),
+        }
         if close {
             actions.push(Action::Stop);
         }
@@ -2124,7 +2405,7 @@ impl DtShowApp {
         ctx.show_viewport_immediate(
             ViewportId::from_hash_of("stage"),
             ViewportBuilder::default()
-                .with_title("DT Show — Màn sân khấu")
+                .with_title(crate::platform::STAGE_TITLE)
                 .with_inner_size([960.0, 600.0]),
             |ui, _| {
                 if ui.input(|i| i.viewport().close_requested()) {

@@ -108,6 +108,10 @@ test. Edit web pages with prettier formatting (`npx prettier --write src/web/*.h
 - The renderer is glow (OpenGL) on every platform. wgpu would add about 3 MB per
   architecture. If Apple ever removes OpenGL, switch eframe to `wgpu` (one feature
   flag) and re-check the budget.
+- Never use a native macOS full-screen Space for the audience window
+  (`with_fullscreen` → winit `toggleFullScreen`): on a real Mac it hid the
+  operator window and the Dock could not bring it back. `platform::cover_display`
+  places a borderless window over the screen instead.
 - eframe's glow backend never completes `ViewportCommand::Screenshot` for an
   immediate viewport (the audience window). The phone preview is cut out of a
   screenshot of the main window's live preview instead (`App::capture_preview`).
