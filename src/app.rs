@@ -19,6 +19,7 @@ use crate::platform::{self, MenuAction, NativeMenu, SHORTCUT};
 use crate::remote::{ItemInfo, ListEntry, RemoteCmd, RemoteServer, Snapshot};
 use crate::render::{self, Audience, fit_canvas, paint_item, paint_program, preview_frame};
 use crate::slideshow::{self, Phase, Slideshow};
+use crate::update::{self, Status as UpdateStatus, Updater};
 
 const LIVE_RED: Color32 = Color32::from_rgb(232, 60, 50);
 const NEXT_GREEN: Color32 = Color32::from_rgb(60, 190, 110);
@@ -79,6 +80,8 @@ pub struct DtShowApp {
     remote: RemoteServer,
     selected: Option<usize>,
     slideshow: Slideshow,
+    updater: Updater,
+    update_window: bool,
     in_app: Option<InApp>,
     /// The live item whose app show ended or failed: it stays a still PDF until
     /// it is taken again.
@@ -134,6 +137,8 @@ impl DtShowApp {
             remote: RemoteServer::new(ctx),
             selected: None,
             slideshow: Slideshow::new(ctx),
+            updater: Updater::new(ctx),
+            update_window: false,
             in_app: None,
             in_app_off: None,
             output: Output::Window,
@@ -1121,6 +1126,7 @@ impl eframe::App for DtShowApp {
                 MenuAction::Prev => actions.push(Action::Prev),
                 MenuAction::Remote => self.toggle_remote(),
                 MenuAction::Stage => self.stage_window = !self.stage_window,
+                MenuAction::CheckUpdates => self.check_updates(),
             }
         }
         self.handle_os_open_requests(&ctx);
@@ -1168,6 +1174,7 @@ impl eframe::App for DtShowApp {
             self.stage_viewport(&ctx);
         }
         self.qr_window(&ctx);
+        self.update_ui(&ctx);
         self.output_chooser(&ctx);
         self.discard_dialog(&ctx);
         self.toast_ui(&ctx);
@@ -1229,6 +1236,11 @@ impl DtShowApp {
                     }
                     if ui.button("Lưu thành…").clicked() {
                         self.save(true);
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Kiểm tra cập nhật…").clicked() {
+                        self.check_updates();
                         ui.close();
                     }
                     ui.separator();
@@ -2669,6 +2681,168 @@ impl DtShowApp {
                 });
             });
         self.show_qr = open;
+    }
+
+    fn check_updates(&mut self) {
+        self.update_window = true;
+        self.updater.check();
+    }
+
+    /// "Cập nhật DT Show": result of the check, download progress, relaunch.
+    fn update_ui(&mut self, ctx: &egui::Context) {
+        if !self.update_window {
+            return;
+        }
+        let status = self.updater.status();
+        let mut open = true;
+        let mut install = None;
+        let mut relaunch = None;
+        let mut again = false;
+        egui::Window::new("Cập nhật DT Show")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(380.0)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(380.0);
+                ui.label(RichText::new(format!("Bản đang dùng: {}", update::CURRENT)).weak());
+                ui.add_space(6.0);
+                match &status {
+                    UpdateStatus::Idle | UpdateStatus::Checking => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Đang kiểm tra bản mới…");
+                        });
+                    }
+                    UpdateStatus::UpToDate => {
+                        ui.label(RichText::new("✔ Bạn đang dùng bản mới nhất.").strong());
+                        again = ui.button("Kiểm tra lại").clicked();
+                    }
+                    UpdateStatus::NoRelease => {
+                        ui.label("Chưa có bản phát hành nào trên GitHub.");
+                        again = ui.button("Kiểm tra lại").clicked();
+                    }
+                    UpdateStatus::Available(r) => {
+                        ui.label(
+                            RichText::new(format!("Có bản mới: {}", r.version))
+                                .strong()
+                                .size(16.0),
+                        );
+                        if !r.notes.is_empty() {
+                            egui::ScrollArea::vertical()
+                                .max_height(180.0)
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(update::plain_notes(&r.notes)).size(12.5),
+                                    );
+                                });
+                        }
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            let label = if cfg!(target_os = "macos") {
+                                "⬇ Cập nhật ngay"
+                            } else {
+                                "Mở trang tải về"
+                            };
+                            if ui
+                                .add(egui::Button::new(
+                                    RichText::new(label).strong().color(Color32::WHITE),
+                                ).fill(LIVE_RED))
+                                .clicked()
+                            {
+                                install = Some(r.clone());
+                            }
+                            if ui.button("Xem trên GitHub").clicked() {
+                                update::open(&r.page);
+                            }
+                        });
+                        ui.label(
+                            RichText::new(
+                                "Tải về rồi thay ứng dụng; chương trình đang mở không bị ảnh hưởng.",
+                            )
+                            .small()
+                            .weak(),
+                        );
+                    }
+                    UpdateStatus::Downloading {
+                        version,
+                        done,
+                        total,
+                    } => {
+                        ui.label(format!("Đang tải bản {version}…"));
+                        let frac = if *total > 0 {
+                            *done as f32 / *total as f32
+                        } else {
+                            0.0
+                        };
+                        ui.add(egui::ProgressBar::new(frac).show_percentage());
+                    }
+                    UpdateStatus::Installing(version) => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(format!("Đang cài bản {version}…"));
+                        });
+                    }
+                    UpdateStatus::Installed { version, app } => {
+                        ui.label(
+                            RichText::new(format!("✔ Đã cài bản {version}."))
+                                .strong()
+                                .size(16.0),
+                        );
+                        ui.label("Khởi động lại DT Show để dùng bản mới.");
+                        let presenting = self.live.presenting;
+                        let resp = ui.add_enabled(
+                            !presenting,
+                            egui::Button::new(
+                                RichText::new("Khởi động lại").strong().color(Color32::WHITE),
+                            )
+                            .fill(LIVE_RED),
+                        );
+                        if presenting {
+                            ui.label(
+                                RichText::new("Đang trình chiếu: dừng chiếu trước khi khởi động lại.")
+                                    .small()
+                                    .color(Color32::from_rgb(242, 182, 50)),
+                            );
+                        }
+                        if resp.clicked() {
+                            relaunch = Some(app.clone());
+                        }
+                    }
+                    UpdateStatus::Manual(msg) => {
+                        ui.label(msg);
+                    }
+                    UpdateStatus::Failed(e) => {
+                        ui.label(
+                            RichText::new(format!("Không cập nhật được: {e}"))
+                                .color(Color32::from_rgb(235, 90, 90)),
+                        );
+                        ui.horizontal(|ui| {
+                            again = ui.button("Thử lại").clicked();
+                            if ui.button("Mở trang tải về").clicked() {
+                                update::open(&format!(
+                                    "https://github.com/{}/releases/latest",
+                                    update::REPO
+                                ));
+                            }
+                        });
+                    }
+                }
+            });
+        if !open && !self.updater.busy() {
+            self.update_window = false;
+        }
+        if again {
+            self.updater.check();
+        }
+        if let Some(r) = install {
+            self.updater.install(r);
+        }
+        if let Some(app) = relaunch {
+            update::relaunch_after_quit(&app);
+            self.request_file_action(PendingFileAction::Quit, ctx);
+        }
     }
 
     fn discard_dialog(&mut self, ctx: &egui::Context) {

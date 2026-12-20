@@ -24,7 +24,7 @@ nền vẫn ở lại trên laptop của người điều khiển.
 - Gọn nhẹ: bản cài đặt DMG khoảng 6 MB, chạy được trên cả Apple Silicon và Intel
   (macOS 11 trở lên).
 
-Giao diện tiếng Việt. Không gửi dữ liệu ra ngoài máy.
+Giao diện tiếng Việt. Không gửi dữ liệu ra ngoài máy (chỉ kết nối GitHub khi bạn bấm Kiểm tra cập nhật).
 
 ## Tải về
 
@@ -33,6 +33,9 @@ Giao diện tiếng Việt. Không gửi dữ liệu ra ngoài máy.
 - **Bản mới nhất từ mã nguồn:** mở lần chạy gần nhất của workflow
   [macOS](https://github.com/dtoffice1921/dt-show/actions/workflows/macos.yml)
   và tải artifact `DT-Show-macOS` (cần đăng nhập GitHub).
+
+Từ bản 0.2.0, **Tệp › Kiểm tra cập nhật…** (hoặc menu **DT Show › Kiểm tra cập nhật…**) tải
+và cài bản mới nhất, rồi khởi động lại; ứng dụng chỉ kết nối GitHub khi bạn bấm.
 
 Mở DMG, kéo **DT Show** vào **Applications**. Bản dựng chưa được Apple công chứng
 (notarize), nên lần mở đầu tiên: nhấp chuột phải vào ứng dụng → **Mở** (Open) → **Mở**.
@@ -68,7 +71,8 @@ Windows for development, without video and audio.
 | Timers           | Countdown items, auto-advance after N seconds, remaining time turns yellow then red                                                                          |
 | Phone remote     | Turn on "Từ xa", scan the QR code, control from the phone browser (no app install); live preview with pinch zoom, Previous / Next / Black, pause, stop music |
 | Stage display    | Clock, time remaining, current and next item, notes and operator messages; in a window or any browser on the LAN                                             |
-| Privacy          | Nothing leaves the machine. The remote serves the local network only, is off until enabled, and needs a token                                                |
+| Updates          | Tệp › Kiểm tra cập nhật…: downloads the newest release, checks its SHA-256, replaces the app and relaunches it                                               |
+| Privacy          | Nothing leaves the machine except the update check you start. The remote serves the local network only, is off until enabled, and needs a token              |
 
 Keys: `→` `Space` `PageDown` next · `←` `PageUp` previous · `B` black · `K` pause/play video · `+` `-` `0` zoom · `F5` start/stop ·
 `Esc` (audience window) stop · `Ctrl+S` save · `Ctrl+O` open · `Ctrl+N` new. Presentation
@@ -199,6 +203,7 @@ src/
   media.rs      still-media cache: worker-thread decoding, document conversion, GPU textures
   convert.rs    Office/iWork documents to PDF via Keynote/Pages/Numbers or LibreOffice
   slideshow.rs  has PowerPoint or Keynote play a deck (AppleScript), follows its slide
+  update.rs     "Kiểm tra cập nhật": newest GitHub release, verified DMG, replaces the app
   codec/        images, PDF pages, video posters: macOS frameworks, or image + hayro elsewhere
   playback/     video and audio: AVFoundation player, live-item and background-music slots
   remote.rs     axum HTTP + WebSocket server for the phone remote and stage display

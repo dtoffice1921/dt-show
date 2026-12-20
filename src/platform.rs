@@ -20,6 +20,7 @@ pub enum MenuAction {
     Prev,
     Remote,
     Stage,
+    CheckUpdates,
 }
 
 static OPENED_FILES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
@@ -540,6 +541,7 @@ mod mac {
     const ID_REMOTE: &str = "show.remote";
     const ID_STAGE: &str = "show.stage";
     const ID_LICENSES: &str = "app.licenses";
+    const ID_UPDATES: &str = "app.updates";
 
     /// Opens the license notices bundled in `Contents/Resources` (see build-app.sh).
     fn open_licenses() {
@@ -595,6 +597,7 @@ mod mac {
                 true,
                 &[
                     &about,
+                    &MenuItem::with_id(ID_UPDATES, "Kiểm tra cập nhật…", true, None),
                     &MenuItem::with_id(ID_LICENSES, "Giấy phép mã nguồn mở…", true, None),
                     &PredefinedMenuItem::separator(),
                     &PredefinedMenuItem::services(Some("Dịch vụ")),
@@ -692,6 +695,7 @@ mod mac {
                     ID_PREV => MenuAction::Prev,
                     ID_REMOTE => MenuAction::Remote,
                     ID_STAGE => MenuAction::Stage,
+                    ID_UPDATES => MenuAction::CheckUpdates,
                     ID_LICENSES => return open_licenses(),
                     _ => return,
                 };

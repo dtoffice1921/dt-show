@@ -101,11 +101,25 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        # A release made on the website already exists: attach the DMG to it.
+        # The in-app updater compares the tag with the running version and checks the
+        # DMG against the .sha256 file, so both must be right. A release made on the
+        # website already exists: attach the files, and fill in empty notes from
+        # CHANGELOG.md.
         run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $VERSION"
+            exit 1
+          fi
+          DMG="target/macos/DT-Show-$VERSION.dmg"
+          (cd target/macos && shasum -a 256 "DT-Show-$VERSION.dmg" > "DT-Show-$VERSION.dmg.sha256")
+          awk -v v="$VERSION" '$0 ~ "^## " v "( |$)" {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" target/macos/*.dmg --clobber
+            gh release upload "$GITHUB_REF_NAME" "$DMG" "$DMG.sha256" --clobber
+            if [ -z "$(gh release view "$GITHUB_REF_NAME" --json body --jq .body)" ] && [ -s notes.md ]; then
+              gh release edit "$GITHUB_REF_NAME" --notes-file notes.md
+            fi
           else
-            gh release create "$GITHUB_REF_NAME" target/macos/*.dmg \
-              --title "DT Show $GITHUB_REF_NAME" --generate-notes
+            gh release create "$GITHUB_REF_NAME" "$DMG" "$DMG.sha256" \
+              --title "DT Show $GITHUB_REF_NAME" --notes-file notes.md
           fi

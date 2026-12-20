@@ -18,6 +18,7 @@ mod remote;
 mod render;
 mod selftest;
 mod slideshow;
+mod update;
 
 use std::path::PathBuf;
 

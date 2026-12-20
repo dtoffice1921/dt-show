@@ -52,6 +52,29 @@ the screen's frame. On the main screen it also hides the menu bar and Dock
 reopen handler fronts the operator window. Other platforms keep egui's borderless
 full screen by monitor index.
 
+## Updates
+
+`update.rs`, opened from Tệp › Kiểm tra cập nhật… or DT Show › Kiểm tra cập nhật…:
+
+1. `GET https://api.github.com/repos/dtoffice1921/dt-show/releases/latest` through
+   `/usr/bin/curl` (no TLS crate in the app). A 404 means no release yet. The tag is
+   compared numerically with `CARGO_PKG_VERSION`.
+2. "Cập nhật ngay" downloads the `.dmg` asset into the temp folder (progress from
+   the file size), fetches the `.sha256` asset and compares it with `shasum -a 256`.
+   Only `https://github.com/` and `https://api.github.com/` URLs are accepted, and
+   redirects must stay on HTTPS.
+3. `hdiutil attach` the DMG, check the new app's `CFBundleIdentifier` matches the
+   running one, `ditto` it next to the running bundle, swap by rename (the old one
+   is restored if the second rename fails), detach.
+4. "Khởi động lại" (disabled while presenting) starts a shell that waits for this
+   process to exit and then `open`s the app, and goes through the normal quit
+   path, so unsaved changes are asked about first.
+
+When the app cannot replace itself (run from the DMG or App Translocation, a
+folder it cannot write, a development build), it opens the DMG or the release
+page instead. Linux builds only open the release page. Nothing runs unless the
+operator asks.
+
 ## Documents, page views and zoom
 
 - **Conversion** (`convert.rs`): `Item::from_path` turns any Office/iWork/OpenDocument
@@ -118,12 +141,14 @@ there.
 
 | Check                                                                                     | Where                   | Result                                                       |
 | ----------------------------------------------------------------------------------------- | ----------------------- | ------------------------------------------------------------ |
-| 38 unit tests (model, live, render, codec, convert, slideshow, playback, remote)          | Linux                   | Pass                                                         |
+| 42 unit tests (model, live, render, codec, convert, slideshow, update, playback, remote)  | Linux                   | Pass                                                         |
 | Unit tests incl. ImageIO, CoreGraphics PDF and AVFoundation probe                         | macOS CI                | Pass                                                         |
 | `cargo clippy --all-targets`, Linux and `aarch64-apple-darwin`                            | Linux                   | 0 warnings                                                   |
 | Playback UI (transport bar, K, auto-advance, music badge, time left) with the fake player | Linux, Xvfb screenshots | Looks right                                                  |
 | PPTX/DOCX/XLSX through LibreOffice, Width view, zoom, attached music, music menu          | Linux, Xvfb screenshots | Looks right                                                  |
 | Phone page in headless Chromium: preview frames, zoom/pan/pinch reach the audience        | Linux, Playwright       | Pass                                                         |
+| "Chiếu ra đâu?" chooser, window mode, deck played by the fake app to the next item        | Linux, Xvfb screenshots | Looks right                                                  |
+| Update check against the real GitHub API (no release yet: "Chưa có bản phát hành")        | Linux, Xvfb screenshot  | Pass                                                         |
 | `--self-test-media`: AVPlayer plays fixture video and audio to the end, frames arrive     | macOS CI                | Pass: video 2.00 s, 36 frames, rgb(0, 80, 255); audio 1.45 s |
 | Universal build, DMG, size budget                                                         | macOS CI                | Pass: DMG 6.09 MB                                            |
 | Finder open + Dock quit smoke test                                                        | macOS CI                | Pass                                                         |
@@ -137,6 +162,9 @@ there.
 - conversion through Keynote, Pages and Numbers (the AppleScript, the Automation
   prompt, the sandbox export folder);
 - trackpad pinch and two-finger scroll in the live preview and audience window;
+- the update install: download, `.sha256` check, `hdiutil`/`ditto` swap of the
+  bundle in /Applications, relaunch (needs a real release `v0.2.0` and a newer
+  one to update to);
 - PowerPoint and Keynote driven by the scripts in `slideshow.rs` (start at a slide,
   next/previous, the poll's slide number and end detection, PowerPoint's folder
   access prompt), which screen each app presents on, and whether DT Show's
@@ -198,23 +226,31 @@ That leaves about 4 MB of headroom under the 10 MiB budget.
 
 ## Releasing
 
-1. Every push to `main` makes the `macOS` workflow upload
-   `DT-Show-<version>.dmg` as the `DT-Show-macOS` artifact. Pushing a tag `v*`
-   (for example `v0.1.0`) also creates a GitHub Release with the DMG attached. A
-   release published on the website (Releases → Draft a new release, new tag `v*`)
-   gets the DMG the same way, a few minutes later.
-2. The build is ad-hoc signed: on another Mac the first launch needs right-click →
+1. Every push to `main` or a `claude/**` branch makes the `macOS` workflow upload
+   `DT-Show-<version>.dmg` as the `DT-Show-macOS` artifact. A release published on
+   the website (Releases → Draft a new release, new tag `v<version>`) or a pushed
+   tag `v*` gets the DMG and `DT-Show-<version>.dmg.sha256` attached a few minutes
+   later. CI fails if the tag is not exactly `v` + the `Cargo.toml` version. Empty
+   release notes are filled from the version's `CHANGELOG.md` section.
+2. The in-app updater ("Kiểm tra cập nhật") then offers that release to every
+   installed copy with an older version. Each release needs a higher version and a
+   `CHANGELOG.md` section (CLAUDE.md, "With every change").
+3. The build is ad-hoc signed: on another Mac the first launch needs right-click →
    Open.
-3. For a normal launch, set `DT_SHOW_SIGN_IDENTITY` (Developer ID Application) and
+4. For a normal launch, set `DT_SHOW_SIGN_IDENTITY` (Developer ID Application) and
    `DT_SHOW_NOTARY_PROFILE` and run `macos/build-app.sh` on a Mac with that
    certificate. This needs an Apple Developer account. CI has no signing secrets.
-4. Bump `version` in `Cargo.toml`; `build-app.sh` writes it and the git commit count
+5. Bump `version` in `Cargo.toml`; `build-app.sh` writes it and the git commit count
    into `Info.plist`.
 
 ## Open decisions and next steps
 
 1. **Real-Mac pass**: run the checks listed under "Not verified".
-2. **First release**: `v0.1.0` was requested by the owner on 2026-12-20; the tag is created on the website (this cloud environment cannot push tags).
+2. **First release with the updater**: `v0.2.0` (this branch). No release exists
+   on GitHub yet, so the updater says "Chưa có bản phát hành nào". After merging,
+   the owner creates release `v0.2.0` on the website (this cloud environment
+   cannot push tags). Installs older than 0.2.0 have no update button and need
+   the DMG once by hand.
 3. **Window capture** (show Keynote/PowerPoint/a browser): ScreenCaptureKit,
    `SCStream` frames into the same texture path as video. It needs the Screen
    Recording permission and an `NSScreenCaptureUsageDescription`.

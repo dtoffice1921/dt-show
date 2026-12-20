@@ -4,6 +4,28 @@ Guidance for AI agents and contributors working on DT Show, a Rust presentation
 app for the Mac (event playlist, audience screen, phone remote, stage display).
 Read `HANDOFF.md` for the current state and open work.
 
+## With every change (do this without being asked)
+
+The owner asked for these once so they never have to repeat them:
+
+1. **Update `HANDOFF.md`** in the same commit as the change: what changed and how it
+   works, the verification table (what was tested where, what passed), what is
+   still unverified on a real Mac, and the open next steps. Bump its
+   "_Last updated_" date.
+2. **Ship it through the in-app updater.** "Kiểm tra cập nhật" installs the newest
+   GitHub release whose tag is newer than the running version, so every change
+   that reaches users needs:
+   - a higher `version` in `Cargo.toml` (patch for fixes, minor for features),
+     with `Cargo.lock` rebuilt;
+   - a `## <version>` section at the top of `CHANGELOG.md`, in Vietnamese and in
+     the user's terms: CI copies it into the release notes and the update window
+     shows it;
+   - a release tagged `v<version>` (exactly the `Cargo.toml` version, or CI fails).
+     This cloud environment cannot push tags: tell the owner to create the release
+     on the website from the merged commit; CI then attaches the DMG and its
+     `.sha256`. Never remove the `.sha256` asset or the tag check: the updater
+     refuses a DMG it cannot verify.
+
 ## Ground rules
 
 1. **macOS is the product; Linux and Windows are development builds.** Ship features
@@ -28,7 +50,10 @@ Read `HANDOFF.md` for the current state and open work.
    errors or loading text. Black-out hides everything, overlays included.
 8. **The remote stays local and token-gated.** It is off by default, uses a new
    token on every start, and a WebSocket without the token gets 401. Do not add
-   cloud services or telemetry.
+   cloud services or telemetry. The only request that leaves the network is the
+   update check (`update.rs`), made only when the operator clicks "Kiểm tra cập
+   nhật", to GitHub over HTTPS with a generic User-Agent. Never make it automatic
+   or send anything about the user or their shows.
 9. **Licenses travel with the app.**
    - The code is MIT (`LICENSE`).
    - Dependencies must be permissive: the accepted list is in `about.toml`.
@@ -57,6 +82,7 @@ src/
   media.rs       still-media cache (worker + conversion threads, textures, LRU); owns `Playback`
   convert.rs     Office/iWork documents → PDF (Keynote/Pages/Numbers, LibreOffice), cache
   slideshow.rs   PowerPoint/Keynote plays a deck; worker thread of AppleScripts + poll
+  update.rs      "Kiểm tra cập nhật": GitHub latest release, DMG + sha256, swap the .app
   codec/         image / PDF / poster decoding
     apple.rs       ImageIO, CoreGraphics PDF, AVAssetImageGenerator (macOS)
     portable.rs    `image` + `hayro` crates (Linux/Windows dev builds only)
@@ -73,6 +99,7 @@ src/
 assets/fonts/    Inter subset (subset.sh rebuilds it)
 macos/           Info.plist, icon, build-app.sh, size-report.sh
 tests/fixtures/  tiny media files used by unit tests and the self-test
+CHANGELOG.md     release notes per version, Vietnamese (shown in the update window)
 ```
 
 ## Commands
