@@ -16,7 +16,9 @@ The owner asked for these once so they never have to repeat them:
    GitHub release whose tag is newer than the running version, so every change
    that reaches users needs:
    - a higher `version` in `Cargo.toml` (patch for fixes, minor for features),
-     with `Cargo.lock` rebuilt;
+     with `Cargo.lock` rebuilt and `THIRD-PARTY-LICENSES.html` regenerated
+     (`cargo about generate -o THIRD-PARTY-LICENSES.html about.hbs`): it lists
+     the app's own version, so CI fails on a bump without it;
    - a `## <version>` section at the top of `CHANGELOG.md`, in Vietnamese and in
      the user's terms: CI copies it into the release notes and the update window
      shows it;
