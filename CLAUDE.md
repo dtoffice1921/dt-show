@@ -154,6 +154,10 @@ test. Edit web pages with prettier formatting (`npx prettier --write src/web/*.h
 - Find Mac apps with `platform::app_installed` (bundle id, then name), never by
   a fixed path: users install Keynote and Office elsewhere, and the owner's Keynote
   was not found by id.
+- AppleScript compiles the whole script before running it: a term the target app
+  does not know fails the whole script, and `try` does not help. Keep the scripts
+  a feature needs to terms already proven on a real Mac; put new terms in
+  separate optional scripts that only log (`slideshow::start_deck`).
 - Never read another app's sandbox container (`~/Library/Containers/<other app>`):
   macOS protects it and the read fails with EPERM. Have the app write where DT
   Show can read (`convert::mac_export`).

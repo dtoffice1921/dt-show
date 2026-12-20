@@ -101,9 +101,18 @@ player)` maps to an installed app is played by that app. `player` (`DeckPlayer`,
   PowerPoint, then Keynote), `PowerPoint` or `Keynote`. `App::deck_placement` passes
   where to play: `Placement::Window(rect)` (the audience window's last outer rect,
   `audience_rect`) in "Cửa sổ ứng dụng" mode, `Placement::Screen(rect)` otherwise.
-  PowerPoint's start script moves the deck's window to that screen (its full-screen
-  show opens on the window's screen), sets the show type (window or speaker) and, in
-  window mode, sizes the show window to the rect; each step is in `try`. Keynote's
+  A start is several scripts (`start_deck`): `Open` (answers the document's name,
+  whether DT Show opened it and launched the app), PowerPoint's optional `Prepare`
+  (moves the deck's window to the target screen, whose screen the full-screen show
+  opens on, and sets the show type), `Run`, and in window mode the optional
+  `Place` (sizes the show window). AppleScript compiles a whole script first and an
+  unknown term is a compile error `try` cannot catch: 0.3.0 put the new terms into
+  the start script and PowerPoint stopped playing on the owner's Mac. Optional
+  scripts only log. `Stop` ends the show; `Close` closes the document DT Show
+  opened and quits an app DT Show launched; both run when the show ends, on Esc in
+  the app, after a failed start, on a new start and on quit
+  (`Slideshow::shutdown` from `on_exit`). Keynote makes a new document every time
+  it opens a PowerPoint file, which left the owner with many Keynote windows. Keynote's
   scripting has neither, so a Keynote deck in window mode is shown as stills with a
   one-time toast (`window_notice`). Once PowerPoint plays on a screen other than the
   operator's, DT Show activates itself once (`InApp::refocused`). A failure is
@@ -165,7 +174,7 @@ there.
 
 | Check                                                                                     | Where                   | Result                                                       |
 | ----------------------------------------------------------------------------------------- | ----------------------- | ------------------------------------------------------------ |
-| 43 unit tests (model, live, render, codec, convert, slideshow, update, playback, remote)  | Linux                   | Pass                                                         |
+| 44 unit tests (model, live, render, codec, convert, slideshow, update, playback, remote)  | Linux                   | Pass                                                         |
 | Unit tests incl. ImageIO, CoreGraphics PDF and AVFoundation probe                         | macOS CI                | Pass                                                         |
 | `cargo clippy --all-targets`, Linux and `aarch64-apple-darwin`; CI clippy on Rust 1.100   | Linux, CI               | 0 warnings                                                   |
 | Playback UI (transport bar, K, auto-advance, music badge, time left) with the fake player | Linux, Xvfb screenshots | Looks right                                                  |
@@ -174,6 +183,7 @@ there.
 | "Chiếu ra đâu?" chooser, window mode, deck played by the fake app to the next item        | Linux, Xvfb screenshots | Looks right                                                  |
 | 1000×650 window with a long deck name: inspector stays put, name cut, notes wrap, stacked | Linux, Xvfb screenshots | Looks right                                                  |
 | Fake PowerPoint in window mode plays; Keynote deck in window mode → stills + toast        | Linux, Xvfb screenshots | Looks right                                                  |
+| Start/stop script order, optional steps failing, deck closed on end/failure/quit          | Linux, unit tests       | Pass                                                         |
 | Update check against the real GitHub API (no release yet: "Chưa có bản phát hành")        | Linux, Xvfb screenshot  | Pass                                                         |
 | `--self-test-media`: AVPlayer plays fixture video and audio to the end, frames arrive     | macOS CI                | Pass: video 2.00 s, 36 frames, rgb(0, 80, 255); audio 1.45 s |
 | Universal build, DMG, size budget                                                         | macOS CI                | Pass: DMG 6.09 MB                                            |
@@ -290,7 +300,9 @@ That leaves about 4 MB of headroom under the 10 MiB budget.
    one shows as cancelled, the other attaches the files. That is expected.
    **0.3.1** answers the owner's second real-Mac report (EPERM copying the PDF out
    of PowerPoint's container; Keynote in the Dock but "not installed") and adds
-   the log; it needs release `v0.3.1`.
+   the log; it needs release `v0.3.1`. **0.3.2**: the owner's third report
+   (PowerPoint no longer played since 0.3.0; Keynote windows left open). It needs
+   `v0.3.2`.
 3. **Window capture** (show Keynote/PowerPoint/a browser): ScreenCaptureKit,
    `SCStream` frames into the same texture path as video. It needs the Screen
    Recording permission and an `NSScreenCaptureUsageDescription`.

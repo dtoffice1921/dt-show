@@ -1191,6 +1191,12 @@ fn presenter_keys(ctx: &egui::Context) -> Vec<Action> {
 }
 
 impl eframe::App for DtShowApp {
+    /// PowerPoint or Keynote must not keep playing, or keep documents DT Show
+    /// opened, once DT Show is gone.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.slideshow.shutdown();
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.media.pump(&ctx);

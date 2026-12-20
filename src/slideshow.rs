@@ -159,6 +159,8 @@ enum Cmd {
     Next,
     Prev,
     Stop,
+    /// Stop, then end the worker; answers once done (DT Show is quitting).
+    Shutdown(Sender<()>),
 }
 
 /// What the worker learns from one poll of the app.
@@ -189,11 +191,105 @@ trait Runner: Send + 'static {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Script {
-    Start,
+    /// Opens the deck; answers its name and whether it was opened and the app
+    /// launched for it (lines of `Deck::parse`).
+    Open,
+    /// PowerPoint only: show type and screen. Optional: terms PowerPoint may not
+    /// know live here, apart from the scripts the show needs.
+    Prepare,
+    /// Starts the show at a slide, with the terms that have always worked.
+    Run,
+    /// PowerPoint only, window mode: sizes the show window. Optional too.
+    Place,
     Next,
     Prev,
+    /// Ends the show (terms that have always worked).
     Stop,
+    /// Closes the deck if DT Show opened it, and quits the app if DT Show
+    /// launched it and nothing else is open. Optional.
+    Close,
     Poll,
+}
+
+/// A deck the app has open for DT Show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Deck {
+    app: App,
+    name: String,
+    opened: bool,
+    launched: bool,
+}
+
+impl Deck {
+    fn parse(app: App, out: &str) -> Deck {
+        let mut lines = out.lines().map(str::trim);
+        let name = lines.next().unwrap_or_default().to_string();
+        let mut flag = || lines.next() == Some("true");
+        let opened = flag();
+        let launched = flag();
+        Deck {
+            app,
+            name,
+            opened,
+            launched,
+        }
+    }
+
+    fn stop_args(&self) -> [String; 3] {
+        [
+            self.name.clone(),
+            self.opened.to_string(),
+            self.launched.to_string(),
+        ]
+    }
+}
+
+/// Ends the deck's show and closes what DT Show opened for it.
+fn close_deck(runner: &mut impl Runner, deck: &mut Option<Deck>) {
+    let Some(d) = deck.take() else { return };
+    if let Err(e) = runner.run(d.app, Script::Stop, &[]) {
+        log::warn!("{}: {e}", d.app.name());
+    }
+    if (d.opened || d.launched)
+        && let Err(e) = runner.run(d.app, Script::Close, &d.stop_args())
+    {
+        log::warn!("{}: không đóng được {}: {e}", d.app.name(), d.name);
+    }
+}
+
+/// Opens and starts a deck. The optional PowerPoint steps only log on failure, so
+/// a term this PowerPoint does not know never stops the show itself.
+fn start_deck(
+    runner: &mut impl Runner,
+    app: App,
+    path: &Path,
+    slide: usize,
+    place: Placement,
+) -> Result<Deck, (Option<Deck>, String)> {
+    let out = runner
+        .run(app, Script::Open, &[path.to_string_lossy().into_owned()])
+        .map_err(|e| (None, e))?;
+    let deck = Deck::parse(app, &out);
+    let with_place = |first: &str| {
+        let mut args = vec![first.to_string()];
+        args.extend(place.args());
+        args
+    };
+    if app == App::PowerPoint
+        && let Err(e) = runner.run(app, Script::Prepare, &with_place(&deck.name))
+    {
+        log::warn!("PowerPoint: không chọn được màn hình/kiểu chiếu: {e}");
+    }
+    runner
+        .run(app, Script::Run, &[deck.name.clone(), slide.to_string()])
+        .map_err(|e| (Some(deck.clone()), e))?;
+    if app == App::PowerPoint
+        && matches!(place, Placement::Window(_))
+        && let Err(e) = runner.run(app, Script::Place, &with_place(&deck.name))
+    {
+        log::warn!("PowerPoint: không đặt được cửa sổ trình chiếu: {e}");
+    }
+    Ok(deck)
 }
 
 /// Drives the app on a worker thread; the UI only sends commands and reads state.
@@ -250,12 +346,21 @@ impl Slideshow {
         let _ = self.tx.send(Cmd::Prev);
     }
 
-    /// Ends the app's show (the app stays open) and forgets the deck.
+    /// Ends the app's show, closes the deck if DT Show opened it, and forgets it.
     pub fn stop(&self) {
         if let Ok(mut s) = self.state.lock() {
             *s = State::default();
         }
         let _ = self.tx.send(Cmd::Stop);
+    }
+
+    /// Stops and closes the deck before DT Show quits, waiting a few seconds at
+    /// most, so no PowerPoint or Keynote document is left behind.
+    pub fn shutdown(&self) {
+        let (done, wait) = channel();
+        if self.tx.send(Cmd::Shutdown(done)).is_ok() {
+            let _ = wait.recv_timeout(Duration::from_secs(4));
+        }
     }
 }
 
@@ -275,9 +380,9 @@ fn worker(
         }
         wake();
     };
-    // The app of the last deck started (Stop always reaches it), and whether the
-    // show is worth polling.
-    let mut app_of_deck: Option<App> = None;
+    // The deck the app has open for DT Show (Stop always reaches it, even after
+    // a failed start), and whether the show is worth polling.
+    let mut deck: Option<Deck> = None;
     let mut polling = false;
     let mut started_at = Instant::now();
     loop {
@@ -293,51 +398,61 @@ fn worker(
                 slide,
                 place,
             }) => {
-                let mut args = vec![path.to_string_lossy().into_owned(), slide.to_string()];
-                args.extend(place.args());
-                app_of_deck = Some(app);
-                match runner.run(app, Script::Start, &args) {
-                    Ok(_) => {
+                close_deck(&mut runner, &mut deck);
+                polling = false;
+                match start_deck(&mut runner, app, &path, slide, place) {
+                    Ok(d) => {
+                        deck = Some(d);
                         polling = true;
                         started_at = Instant::now();
                     }
-                    Err(e) => {
-                        polling = false;
+                    Err((d, e)) => {
+                        log::warn!("{} không bắt đầu được: {e}", app.name());
+                        // Nothing is left open in the app after a failed start.
+                        deck = d;
+                        close_deck(&mut runner, &mut deck);
                         set(&|s| s.phase = Phase::Failed(e.clone()));
                     }
                 }
             }
             Ok(cmd @ (Cmd::Next | Cmd::Prev)) => {
-                if polling && let Some(app) = app_of_deck {
+                if polling && let Some(d) = &deck {
                     let script = if matches!(cmd, Cmd::Next) {
                         Script::Next
                     } else {
                         Script::Prev
                     };
-                    if let Err(e) = runner.run(app, script, &[]) {
-                        log::warn!("{}: {e}", app.name());
+                    if let Err(e) = runner.run(d.app, script, &[]) {
+                        log::warn!("{}: {e}", d.app.name());
                     }
                 }
             }
             Ok(Cmd::Stop) => {
                 polling = false;
-                if let Some(app) = app_of_deck.take()
-                    && let Err(e) = runner.run(app, Script::Stop, &[])
-                {
-                    log::warn!("{}: {e}", app.name());
-                }
+                close_deck(&mut runner, &mut deck);
                 continue;
             }
+            Ok(Cmd::Shutdown(done)) => {
+                close_deck(&mut runner, &mut deck);
+                let _ = done.send(());
+                return;
+            }
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Disconnected) => {
+                close_deck(&mut runner, &mut deck);
+                return;
+            }
         }
-        let Some(app) = app_of_deck.filter(|_| polling) else {
+        let Some(app) = deck.as_ref().map(|d| d.app).filter(|_| polling) else {
             continue;
         };
-        let poll = runner
-            .run(app, Script::Poll, &[])
-            .ok()
-            .and_then(|out| parse_poll(&out));
+        let poll = match runner.run(app, Script::Poll, &[]) {
+            Ok(out) => parse_poll(&out),
+            Err(e) => {
+                log::debug!("{}: {e}", app.name());
+                None
+            }
+        };
         let phase = state.lock().map(|s| s.phase.clone()).unwrap_or_default();
         match (phase, poll) {
             (Phase::Starting | Phase::Playing, Some(Poll::Playing(n))) => {
@@ -353,15 +468,21 @@ fn worker(
                 }
             }
             (Phase::Playing, Some(Poll::Stopped | Poll::Done)) => {
-                if matches!(poll, Some(Poll::Done)) {
-                    // Leave PowerPoint's black end screen for DT Show's next item.
-                    let _ = runner.run(app, Script::Stop, &[]);
-                }
+                // Leave PowerPoint's black end screen for DT Show's next item, and
+                // close the deck DT Show opened (Keynote makes a new document each
+                // time it opens a PowerPoint file).
+                close_deck(&mut runner, &mut deck);
                 polling = false;
                 set(&|s| s.phase = Phase::Ended);
             }
             (Phase::Starting, _) if started_at.elapsed() > START_TIMEOUT => {
                 polling = false;
+                close_deck(&mut runner, &mut deck);
+                log::warn!(
+                    "{} không bắt đầu trình chiếu sau {} giây",
+                    app.name(),
+                    START_TIMEOUT.as_secs()
+                );
                 set(&|s| {
                     s.phase = Phase::Failed(format!(
                         "{} không bắt đầu trình chiếu sau {} giây",
@@ -379,15 +500,36 @@ fn worker(
 
 /// The scripts. Arguments arrive through `on run argv`, so paths need no quoting.
 /// `application "…" is running` never launches the app, so polls stay harmless.
+///
+/// AppleScript compiles a whole script before running it, and a term the app does
+/// not know is a compile error that `try` cannot catch. So the scripts a show
+/// needs (Open, Run, Next, Prev, Stop, Poll) use only terms that have worked on the
+/// owner's Mac; newer terms live in the optional Prepare, Place and Close.
 fn source(app: App, script: Script) -> &'static str {
     match (app, script) {
-        (App::Keynote, Script::Start) => {
+        (App::Keynote, Script::Open) => {
             r#"on run argv
     set f to POSIX file (item 1 of argv)
+    set launched to not (application "Keynote" is running)
+    tell application "Keynote"
+        set before to count of documents
+        set d to open f
+        set opened to (count of documents) > before
+        set nm to name of d
+    end tell
+    return nm & linefeed & (opened as text) & linefeed & (launched as text)
+end run"#
+        }
+        (App::Keynote, Script::Run) => {
+            r#"on run argv
+    set nm to item 1 of argv
     set n to (item 2 of argv) as integer
     tell application "Keynote"
         activate
-        set d to open f
+        set d to front document
+        try
+            set d to document nm
+        end try
         set total to count of slides of d
         if n > total then set n to total
         if n < 1 then set n to 1
@@ -404,6 +546,20 @@ end run"#
     end tell
 end if"#
         }
+        (App::Keynote, Script::Close) => {
+            r#"on run argv
+    if not (application "Keynote" is running) then return
+    set nm to item 1 of argv
+    tell application "Keynote"
+        if (item 2 of argv) is "true" then
+            try
+                close document nm saving no
+            end try
+        end if
+        if (item 3 of argv) is "true" and (count of documents) is 0 then quit
+    end tell
+end run"#
+        }
         (App::Keynote, Script::Poll) => {
             r#"if application "Keynote" is running then
     tell application "Keynote"
@@ -412,54 +568,76 @@ end if"#
 end if
 return "stopped""#
         }
-        (App::PowerPoint, Script::Start) => {
-            // argv: path, slide, "window" or "screen", then x, y, width, height of
-            // the target in points from the top left of the main screen. The full
-            // screen show opens on the display that holds the deck's window, so
-            // the window moves there first. Placement is best effort: a failure
-            // there must not stop the show.
+        // Keynote's scripting has neither a show type nor a screen.
+        (App::Keynote, Script::Prepare | Script::Place) => "return",
+        (App::PowerPoint, Script::Open) => {
             r#"on run argv
     set p to item 1 of argv
-    set n to (item 2 of argv) as integer
-    set mode to item 3 of argv
-    set x to (item 4 of argv) as integer
-    set y to (item 5 of argv) as integer
-    set w to (item 6 of argv) as integer
-    set h to (item 7 of argv) as integer
+    set launched to not (application "Microsoft PowerPoint" is running)
     tell application "Microsoft PowerPoint"
-        activate
+        set before to count of presentations
         open (POSIX file p)
         set pres to active presentation
-        set total to count of slides of pres
-        if n > total then set n to total
-        if n < 1 then set n to 1
+        set opened to (count of presentations) > before
+        set nm to name of pres
+    end tell
+    return nm & linefeed & (opened as text) & linefeed & (launched as text)
+end run"#
+        }
+        (App::PowerPoint, Script::Prepare) => {
+            // argv: name, "window" or "screen", x, y, width, height of the target
+            // in points from the top left of the main screen. The full screen
+            // show opens on the screen that holds the deck's window.
+            r#"on run argv
+    set mode to item 2 of argv
+    set x to (item 3 of argv) as integer
+    set y to (item 4 of argv) as integer
+    tell application "Microsoft PowerPoint"
+        set pres to active presentation
         try
             set left position of document window 1 to x + 40
             set top of document window 1 to y + 40
         end try
+        set ss to slide show settings of pres
+        if mode is "window" then
+            set show type of ss to slide show type window
+        else
+            set show type of ss to slide show type speaker
+        end if
+    end tell
+end run"#
+        }
+        (App::PowerPoint, Script::Run) => {
+            r#"on run argv
+    set n to (item 2 of argv) as integer
+    tell application "Microsoft PowerPoint"
+        activate
+        set pres to active presentation
+        set total to count of slides of pres
+        if n > total then set n to total
+        if n < 1 then set n to 1
         set ss to slide show settings of pres
         try
             set range type of ss to slide show range
             set starting slide of ss to n
             set ending slide of ss to total
         end try
-        try
-            if mode is "window" then
-                set show type of ss to slide show type window
-            else
-                set show type of ss to slide show type speaker
-            end if
-        end try
         run slide show ss
-        if mode is "window" then
-            try
-                set sw to slide show window 1
-                set left position of sw to x
-                set top of sw to y
-                set width of sw to w
-                set height of sw to h
-            end try
-        end if
+    end tell
+end run"#
+        }
+        (App::PowerPoint, Script::Place) => {
+            r#"on run argv
+    set x to (item 3 of argv) as integer
+    set y to (item 4 of argv) as integer
+    set w to (item 5 of argv) as integer
+    set h to (item 6 of argv) as integer
+    tell application "Microsoft PowerPoint"
+        set sw to slide show window 1
+        set left position of sw to x
+        set top of sw to y
+        set width of sw to w
+        set height of sw to h
     end tell
 end run"#
         }
@@ -475,6 +653,20 @@ end run"#
         if (count of slide show windows) > 0 then exit slide show (slide show view of slide show window 1)
     end tell
 end if"#
+        }
+        (App::PowerPoint, Script::Close) => {
+            r#"on run argv
+    if not (application "Microsoft PowerPoint" is running) then return
+    set nm to item 1 of argv
+    tell application "Microsoft PowerPoint"
+        if (item 2 of argv) is "true" then
+            try
+                close presentation nm saving no
+            end try
+        end if
+        if (item 3 of argv) is "true" and (count of presentations) is 0 then quit
+    end tell
+end run"#
         }
         (App::PowerPoint, Script::Poll) => {
             r#"if application "Microsoft PowerPoint" is running then
@@ -512,8 +704,12 @@ struct FakeApp {
 impl Runner for FakeApp {
     fn run(&mut self, _app: App, script: Script, args: &[String]) -> Result<String, String> {
         match script {
-            Script::Start => {
-                std::thread::sleep(Duration::from_millis(600));
+            Script::Open => {
+                std::thread::sleep(Duration::from_millis(300));
+                return Ok("Fake deck\ntrue\nfalse".into());
+            }
+            Script::Run => {
+                std::thread::sleep(Duration::from_millis(300));
                 let n: usize = args.get(1).and_then(|a| a.parse().ok()).unwrap_or(1);
                 self.slide = n.clamp(1, self.total);
             }
@@ -540,7 +736,7 @@ struct Osascript;
 
 impl Runner for Osascript {
     fn run(&mut self, app: App, script: Script, args: &[String]) -> Result<String, String> {
-        let timeout = if script == Script::Start {
+        let timeout = if matches!(script, Script::Open | Script::Run) {
             START_TIMEOUT
         } else {
             Duration::from_secs(10)
@@ -630,11 +826,19 @@ mod tests {
     struct Fake {
         polls: Arc<Mutex<VecDeque<&'static str>>>,
         calls: Calls,
+        /// Scripts that fail, like a term this app does not know.
+        broken: Vec<Script>,
     }
 
     impl Runner for Fake {
         fn run(&mut self, _app: App, script: Script, args: &[String]) -> Result<String, String> {
             self.calls.lock().unwrap().push((script, args.to_vec()));
+            if self.broken.contains(&script) {
+                return Err("syntax error (-2741)".into());
+            }
+            if script == Script::Open {
+                return Ok("Deck.pptx\ntrue\nfalse\n".into());
+            }
             if script == Script::Poll {
                 let mut p = self.polls.lock().unwrap();
                 let next = if p.len() > 1 {
@@ -672,6 +876,7 @@ mod tests {
             Fake {
                 polls: polls.clone(),
                 calls: calls.clone(),
+                broken: vec![Script::Prepare, Script::Place],
             },
             || {},
         );
@@ -683,26 +888,38 @@ mod tests {
             Placement::Window(window),
         );
         let s = wait_for(&show, |s| s.slide == Some(2));
-        assert_eq!(s.phase, Phase::Playing, "đang chiếu sau khi app hiện slide");
+        assert_eq!(
+            s.phase,
+            Phase::Playing,
+            "đang chiếu sau khi app hiện slide, dù bước chọn màn hình lỗi"
+        );
         show.next();
         let s = wait_for(&show, |s| s.phase == Phase::Ended);
         assert_eq!(s.phase, Phase::Ended, "hết bài thì báo kết thúc");
         assert_eq!(s.slide, Some(3));
         let calls = calls.lock().unwrap();
+        let strings = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(calls[0], (Script::Open, strings(&["/tmp/deck.pptx"])));
         assert_eq!(
-            calls[0],
+            calls[1],
             (
-                Script::Start,
-                ["/tmp/deck.pptx", "2", "window", "100", "80", "1280", "720"]
-                    .map(String::from)
-                    .to_vec()
+                Script::Prepare,
+                strings(&["Deck.pptx", "window", "100", "80", "1280", "720"])
             )
         );
+        assert_eq!(calls[2], (Script::Run, strings(&["Deck.pptx", "2"])));
+        assert_eq!(calls[3].0, Script::Place);
         assert!(calls.iter().any(|c| c.0 == Script::Next));
+        let n = calls.len();
         assert_eq!(
-            calls.last().map(|c| c.0),
-            Some(Script::Stop),
+            calls[n - 2].0,
+            Script::Stop,
             "rời màn hình kết thúc đen của PowerPoint"
+        );
+        assert_eq!(
+            calls[n - 1],
+            (Script::Close, strings(&["Deck.pptx", "true", "false"])),
+            "đóng tài liệu DT Show đã mở"
         );
     }
 
@@ -714,6 +931,7 @@ mod tests {
             Fake {
                 polls,
                 calls: calls.clone(),
+                broken: vec![],
             },
             || {},
         );
@@ -729,6 +947,40 @@ mod tests {
         std::thread::sleep(Duration::from_millis(800));
         let s = show.state();
         assert_eq!(s.phase, Phase::Idle);
-        assert!(calls.lock().unwrap().iter().any(|c| c.0 == Script::Stop));
+        let scripts: Vec<Script> = calls.lock().unwrap().iter().map(|c| c.0).collect();
+        assert!(
+            scripts.ends_with(&[Script::Stop, Script::Close]),
+            "{scripts:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_run_closes_the_deck_at_once() {
+        let polls = Arc::new(Mutex::new(VecDeque::from(["playing 1"])));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let show = Slideshow::with_runner(
+            Fake {
+                polls,
+                calls: calls.clone(),
+                broken: vec![Script::Run],
+            },
+            || {},
+        );
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1920.0, 1080.0));
+        show.start(
+            "/tmp/a.pptx".into(),
+            App::Keynote,
+            1,
+            Placement::Screen(screen),
+        );
+        let s = wait_for(&show, |s| matches!(s.phase, Phase::Failed(_)));
+        assert!(matches!(s.phase, Phase::Failed(_)));
+        show.shutdown();
+        let scripts: Vec<Script> = calls.lock().unwrap().iter().map(|c| c.0).collect();
+        assert_eq!(
+            scripts,
+            [Script::Open, Script::Run, Script::Stop, Script::Close],
+            "Keynote không có bước chọn màn hình; lỗi thì đóng tài liệu ngay"
+        );
     }
 }

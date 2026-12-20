@@ -4,6 +4,14 @@ Mỗi bản phát hành có một mục `## <phiên bản>`. CI chép mục đó
 phát hành trên GitHub, và nút **Kiểm tra cập nhật** trong DT Show hiện nó cho người
 dùng, nên viết bằng tiếng Việt, ngắn gọn, theo điều người dùng thấy được.
 
+## 0.3.2
+
+- Sửa lỗi **không chiếu được bằng PowerPoint** (từ bản 0.3.0): lệnh chọn màn hình
+  và chiếu trong cửa sổ mà PowerPoint không hiểu không còn chặn cả buổi chiếu.
+- Không còn **nhiều cửa sổ Keynote/PowerPoint bị bỏ lại**: tài liệu DT Show mở ra
+  được đóng khi hết bài, khi bấm Esc, khi chiếu lỗi và khi thoát DT Show. Ứng dụng
+  do DT Show mở cũng được tắt nếu không còn tài liệu nào khác.
+
 ## 0.3.1
 
 - Sửa lỗi **"không lưu được PDF: Operation not permitted"** khi mở PowerPoint, Word,
