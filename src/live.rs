@@ -67,9 +67,10 @@ pub struct Live {
     pub pen_color: Rgb,
     /// Message for the stage display, e.g. "2 minutes left".
     pub stage_message: String,
-    /// Zoom of the live content (1.0 – 3.0) around `zoom_center`.
+    /// Zoom of the live content (1.0 – `MAX_ZOOM`).
     pub zoom: f32,
-    pub zoom_center: egui::Pos2,
+    /// Content point (normalized) shown in the middle of the frame while zoomed.
+    pub zoom_focus: egui::Pos2,
 }
 
 impl Default for Live {
@@ -88,9 +89,34 @@ impl Default for Live {
             pen_color: [230, 40, 40],
             stage_message: String::new(),
             zoom: 1.0,
-            zoom_center: egui::pos2(0.5, 0.5),
+            zoom_focus: egui::pos2(0.5, 0.5),
         }
     }
+}
+
+/// Largest zoom of the live content.
+pub const MAX_ZOOM: f32 = 4.0;
+
+/// Top-left corner of the zoomed content in frame fractions, and the clamped zoom.
+/// The content is the frame scaled `zoom`× with `focus` (normalized content point)
+/// in the middle, moved as needed so it always covers the frame.
+pub fn content_min(zoom: f32, focus: egui::Pos2) -> (egui::Pos2, f32) {
+    let zoom = if zoom.is_finite() {
+        zoom.clamp(1.0, MAX_ZOOM)
+    } else {
+        1.0
+    };
+    let min = egui::pos2(0.5, 0.5) - focus.to_vec2() * zoom;
+    (
+        egui::pos2(min.x.clamp(1.0 - zoom, 0.0), min.y.clamp(1.0 - zoom, 0.0)),
+        zoom,
+    )
+}
+
+/// The focus that puts the content's top-left corner at `min` (clamped).
+fn focus_for(min: egui::Pos2, zoom: f32) -> egui::Pos2 {
+    let min = egui::pos2(min.x.clamp(1.0 - zoom, 0.0), min.y.clamp(1.0 - zoom, 0.0));
+    ((egui::pos2(0.5, 0.5) - min) / zoom).to_pos2()
 }
 
 impl Live {
@@ -123,7 +149,37 @@ impl Live {
         }
         self.laser = None;
         self.drawing = None;
+        self.reset_zoom();
+    }
+
+    pub fn reset_zoom(&mut self) {
         self.zoom = 1.0;
+        self.zoom_focus = egui::pos2(0.5, 0.5);
+    }
+
+    /// Zooms by `factor`, keeping the content under `at` (normalized frame position,
+    /// e.g. the pointer or the middle of a pinch) where it is.
+    pub fn zoom_at(&mut self, factor: f32, at: egui::Pos2) {
+        if !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        let (min, z0) = content_min(self.zoom, self.zoom_focus);
+        let z1 = (z0 * factor).clamp(1.0, MAX_ZOOM);
+        // The content point under `at`, and where the content must start to keep it there.
+        let q = (at - min) / z0;
+        let min1 = at - q * z1;
+        self.zoom = z1;
+        self.zoom_focus = focus_for(min1, z1);
+    }
+
+    /// Moves the zoomed content by `delta` (fractions of the frame; positive = the
+    /// content follows a finger moving right/down).
+    pub fn pan(&mut self, delta: egui::Vec2) {
+        if self.zoom <= 1.0 {
+            return;
+        }
+        let (min, z) = content_min(self.zoom, self.zoom_focus);
+        self.zoom_focus = focus_for(min + delta, z);
     }
 
     pub fn item_elapsed(&self) -> Duration {
@@ -199,14 +255,55 @@ mod tests {
     }
 
     #[test]
+    fn zoom_keeps_the_point_under_the_pointer() {
+        let mut live = Live::default();
+        let at = egui::pos2(0.25, 0.75);
+        live.zoom_at(2.0, at);
+        assert_eq!(live.zoom, 2.0);
+        let (min, z) = content_min(live.zoom, live.zoom_focus);
+        // The content point that was under `at` (0.25, 0.75) is still there.
+        let q = (at - min) / z;
+        assert!((q - egui::vec2(0.25, 0.75)).length() < 1e-5, "{q:?}");
+        // Zooming again elsewhere keeps that point too.
+        let at2 = egui::pos2(0.6, 0.4);
+        let before = (at2 - min) / z;
+        live.zoom_at(1.5, at2);
+        let (min, z) = content_min(live.zoom, live.zoom_focus);
+        assert!((((at2 - min) / z) - before).length() < 1e-5);
+        assert_eq!(live.zoom, 3.0);
+
+        live.zoom_at(100.0, at);
+        assert_eq!(live.zoom, MAX_ZOOM);
+        live.zoom_at(0.0001, at);
+        assert_eq!(live.zoom, 1.0);
+        assert_eq!(
+            content_min(live.zoom, live.zoom_focus).0,
+            egui::pos2(0.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn pan_moves_content_but_never_past_an_edge() {
+        let mut live = Live::default();
+        live.pan(egui::vec2(0.3, 0.0));
+        assert_eq!(live.zoom_focus, egui::pos2(0.5, 0.5), "100% thì không kéo");
+        live.zoom_at(2.0, egui::pos2(0.5, 0.5));
+        live.pan(egui::vec2(0.2, -0.1));
+        let (min, _) = content_min(live.zoom, live.zoom_focus);
+        assert!((min - egui::pos2(-0.3, -0.6)).length() < 1e-5, "{min:?}");
+        live.pan(egui::vec2(5.0, 5.0));
+        assert_eq!(
+            content_min(live.zoom, live.zoom_focus).0,
+            egui::pos2(0.0, 0.0)
+        );
+        live.reset_zoom();
+        assert_eq!(live.zoom, 1.0);
+    }
+
+    #[test]
     fn go_to_sets_transition_direction_and_resets_timer_only_on_new_item() {
         let items = vec![
-            Item::new(
-                "a",
-                ItemKind::Pdf {
-                    path: "a.pdf".into(),
-                },
-            ),
+            Item::new("a", ItemKind::pdf("a.pdf".into())),
             Item::new("b", ItemKind::default_text()),
         ];
         let mut live = Live::default();

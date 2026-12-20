@@ -5,11 +5,18 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **Ứng dụng trình chiếu sự kiện cho Mac, viết bằng Rust.** Người điều khiển xếp ảnh,
-PDF, video, nhạc, chữ, đồng hồ đếm ngược… vào một danh sách phát; màn hình khán giả
+PDF, PowerPoint, Word, Excel, Keynote, video, nhạc, chữ, đồng hồ đếm ngược… vào một
+danh sách phát; màn hình khán giả
 (máy chiếu, TV, LED) chỉ hiện đúng mục đang phát. Cửa sổ khác, thông báo và màn hình
 nền vẫn ở lại trên laptop của người điều khiển.
 
 - Danh sách phát kéo thả, chia mục theo màu, ghi chú cho từng mục.
+- Mở được PowerPoint, Word, Excel, Keynote, Pages, Numbers, OpenDocument: tự chuyển
+  sang PDF bằng Keynote/Pages/Numbers (miễn phí trên Mac) hoặc LibreOffice.
+- Trang A4 dọc chiếu vừa chiều ngang màn hình, cuộn từng đoạn; có xoay trang 90°.
+- Phóng to nội dung bằng trackpad (chụm hai ngón), phím `+` `-` `0`, hoặc chụm ngón
+  trên màn hình xem trước của điện thoại.
+- Gắn nhạc nền vào bất kỳ mục nào (nút **♪ Nhạc kèm**), hoặc phát nhạc ngay từ menu **♪ Nhạc**.
 - Video và nhạc giải mã bằng phần cứng của macOS; nhạc nền tự giảm âm lượng khi phát video.
 - Điều khiển từ điện thoại qua mã QR (chỉ trong mạng nội bộ, có mã bảo vệ), không cần cài app.
 - Màn hình sân khấu cho diễn giả: giờ, thời gian còn lại, mục kế tiếp, ghi chú.
@@ -33,7 +40,8 @@ Mở DMG, kéo **DT Show** vào **Applications**. Bản dựng chưa được Ap
 ## About (English)
 
 An event presentation app for the Mac, written in Rust. The operator queues
-images, PDFs, video, music, text, countdowns and more in a playlist; the audience
+images, PDFs, PowerPoint, Word, Excel and Keynote files, video, music, text,
+countdowns and more in a playlist; the audience
 screen shows only the item that is live. Other windows, notifications and the
 desktop stay on the operator's laptop.
 
@@ -43,27 +51,53 @@ Windows for development, without video and audio.
 
 ## Features
 
-| Area             | What it does                                                                                                                         |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Playlist         | Drag to reorder, colored named sections, per-item notes, saved as one `.dtshow` file (JSON)                                          |
-| Item types       | Image, image folder slideshow, PDF (each page is a step), video, music, text, countdown, clock, whiteboard, color                    |
-| Video and music  | Hardware-decoded MP4/MOV/M4V and MP3/M4A/WAV/AIFF/FLAC; seek bar, pause (`K`), loop, volume, auto-advance at end                     |
-| Background music | Plays on under the following items, ducks under videos, can start before the show ("Phát nền ngay")                                  |
-| Audience screen  | Separate window, borderless fullscreen on a chosen monitor; black-out key hides everything, overlays included                        |
-| Transitions      | Fade, slide or cut, per item                                                                                                         |
-| Drawing          | Pen, highlighter and laser pointer on the live preview, mirrored on the audience screen; zoom up to 300%                             |
-| Overlays         | Corner logo, speaker lower third and scrolling announcement bar above every item                                                     |
-| Timers           | Countdown items, auto-advance after N seconds, remaining time turns yellow then red                                                  |
-| Phone remote     | Turn on "Từ xa", scan the QR code, control from the phone browser (no app install); Previous / Next / Black, pause video, stop music |
-| Stage display    | Clock, time remaining, current and next item, notes and operator messages; in a window or any browser on the LAN                     |
-| Privacy          | Nothing leaves the machine. The remote serves the local network only, is off until enabled, and needs a token                        |
+| Area             | What it does                                                                                                                                                 |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Playlist         | Drag to reorder, colored named sections, per-item notes, saved as one `.dtshow` file (JSON)                                                                  |
+| Item types       | Image, image folder slideshow, PDF (each page is a step), video, music, text, countdown, clock, whiteboard, color                                            |
+| Documents        | PowerPoint, Word, Excel, Keynote, Pages, Numbers, OpenDocument, RTF: converted to PDF once, cached, then shown like a PDF                                    |
+| Page views       | Whole page, top/bottom halves, or fit width (a portrait A4 page becomes 3 overlapping 16:9 bands); rotate 90°/180°/270°                                      |
+| Zoom             | Trackpad pinch or `⌘`-scroll, two-finger scroll or drag to pan, double-click / `0` to reset, up to 400%; also from the phone                                 |
+| Video and music  | Hardware-decoded MP4/MOV/M4V and MP3/M4A/WAV/AIFF/FLAC; seek bar, pause (`K`), loop, volume, auto-advance at end                                             |
+| Background music | Plays on under the following items, ducks under videos, can start before the show ("Phát nền ngay")                                                          |
+| Attached music   | Any slide, image or document can carry its own music file ("♪ Nhạc kèm"): volume, loop, keep playing after the item or stop                                  |
+| Audience screen  | Separate window, borderless fullscreen on a chosen monitor; black-out key hides everything, overlays included                                                |
+| Transitions      | Fade, slide or cut, per item                                                                                                                                 |
+| Drawing          | Pen, highlighter and laser pointer on the live preview, mirrored on the audience screen                                                                      |
+| Overlays         | Corner logo, speaker lower third and scrolling announcement bar above every item                                                                             |
+| Timers           | Countdown items, auto-advance after N seconds, remaining time turns yellow then red                                                                          |
+| Phone remote     | Turn on "Từ xa", scan the QR code, control from the phone browser (no app install); live preview with pinch zoom, Previous / Next / Black, pause, stop music |
+| Stage display    | Clock, time remaining, current and next item, notes and operator messages; in a window or any browser on the LAN                                             |
+| Privacy          | Nothing leaves the machine. The remote serves the local network only, is off until enabled, and needs a token                                                |
 
-Keys: `→` `Space` `PageDown` next · `←` `PageUp` previous · `B` black · `K` pause/play video · `F5` start/stop ·
+Keys: `→` `Space` `PageDown` next · `←` `PageUp` previous · `B` black · `K` pause/play video · `+` `-` `0` zoom · `F5` start/stop ·
 `Esc` (audience window) stop · `Ctrl+S` save · `Ctrl+O` open · `Ctrl+N` new. Presentation
 clickers work because they send the same keys.
 
-Drop images, PDFs, videos, music or image folders on the window to add them after the selected item.
-Dropping a `.dtshow` file opens it.
+Drop images, PDFs, Office or iWork documents, videos, music or image folders on the window to add
+them after the selected item. Dropping a `.dtshow` file opens it.
+
+### Documents (PowerPoint, Word, Excel, Keynote…)
+
+DT Show does not carry an Office engine (it would not fit in 10 MiB). It asks an app already on
+the Mac to export a PDF, once, and caches it in `~/Library/Caches/DT Show/documents`:
+
+1. **Keynote, Pages or Numbers** (free from the App Store) for `.key` `.pages` `.numbers` and for
+   `.pptx` `.ppt` `.docx` `.doc` `.rtf` `.xlsx` `.xls` `.csv`. The first time, macOS asks whether
+   DT Show may control the app: choose **OK**. If you chose "Don't Allow", turn it back on in
+   System Settings › Privacy & Security › Automation.
+2. **LibreOffice** (free) if the iWork app is missing or cannot open the file, which is
+   usually the case for OpenDocument (`.odp` `.odt` `.ods`).
+
+Animations and embedded videos inside a deck are not kept: each slide becomes one still page.
+MKV, AVI, WebM and WMV videos are not supported by macOS; convert them to MP4 (for example with
+HandBrake).
+
+### Where the sound comes from
+
+Video and music play through the Mac's selected sound output: the built-in speakers, or the
+projector/TV when it is connected by HDMI. Choose it in System Settings › Sound › Output (the
+**♪ Nhạc** menu has a shortcut).
 
 ## Mac app
 
@@ -126,7 +160,8 @@ src/
   model.rs      show file format, playlist navigation (pure, unit-tested)
   live.rs       runtime state: live item, transitions, timers, drawings
   render.rs     paints a 1920×1080 reference frame; shared by the audience screen and previews
-  media.rs      still-media cache: worker-thread decoding, GPU textures
+  media.rs      still-media cache: worker-thread decoding, document conversion, GPU textures
+  convert.rs    Office/iWork documents to PDF via Keynote/Pages/Numbers or LibreOffice
   codec/        images, PDF pages, video posters: macOS frameworks, or image + hayro elsewhere
   playback/     video and audio: AVFoundation player, live-item and background-music slots
   remote.rs     axum HTTP + WebSocket server for the phone remote and stage display

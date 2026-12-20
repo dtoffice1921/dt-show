@@ -17,19 +17,47 @@ A Mac presentation app in Rust (egui/eframe) for event operators:
 
 The UI is in Vietnamese.
 
-| Area                                                                                                | Status                  |
-| --------------------------------------------------------------------------------------------------- | ----------------------- |
-| Playlist, sections, notes, `.dtshow` save/open (relative media paths)                               | Done                    |
-| Image, image folder slideshow, PDF (page per step), text, countdown, clock, whiteboard, solid color | Done                    |
-| **Video** (MP4/MOV/M4V) and **audio** (MP3/M4A/AAC/WAV/AIFF/CAF/FLAC)                               | Done, macOS only        |
-| Background music across items, ducking under video, "Phát nền ngay" before the show                 | Done                    |
-| Transport: pause/play (`K`), seek bar, loop, volume, auto-advance at end                            | Done                    |
-| Transitions (fade/slide/cut), black-out, drawing (pen/highlighter/laser), zoom to 300%              | Done                    |
-| Overlays: logo, lower third, ticker                                                                 | Done                    |
-| Phone remote: next/prev/black, pause video, stop music; stage display with time left                | Done                    |
-| Mac app: universal `.app`, DMG, Vietnamese menu bar, Finder/Dock open, quit-with-unsaved prompt     | Done                    |
-| Size: DMG budget 10 MiB enforced in CI                                                              | Done, see numbers below |
-| Window capture (Keynote/PowerPoint), camera, monitor names                                          | Not started             |
+| Area                                                                                                | Status                    |
+| --------------------------------------------------------------------------------------------------- | ------------------------- |
+| Playlist, sections, notes, `.dtshow` save/open (relative media paths)                               | Done                      |
+| Image, image folder slideshow, PDF (page per step), text, countdown, clock, whiteboard, solid color | Done                      |
+| **Video** (MP4/MOV/M4V) and **audio** (MP3/M4A/AAC/WAV/AIFF/CAF/FLAC)                               | Done, macOS only          |
+| Background music across items, ducking under video, "Phát nền ngay" before the show                 | Done                      |
+| Music attached to any item ("♪ Nhạc kèm"), top-bar "♪ Nhạc" menu, sound output shortcut             | Done                      |
+| Office/iWork/OpenDocument files → PDF via Keynote/Pages/Numbers or LibreOffice, cached              | Done, iWork path untested |
+| PDF page views (whole, halves, fit width) and rotation                                              | Done                      |
+| Zoom to 400%: pinch, ⌘-scroll, keys, toolbar, phone preview pinch/drag                              | Done                      |
+| Transport: pause/play (`K`), seek bar, loop, volume, auto-advance at end                            | Done                      |
+| Transitions (fade/slide/cut), black-out, drawing (pen/highlighter/laser)                            | Done                      |
+| Overlays: logo, lower third, ticker                                                                 | Done                      |
+| Phone remote: live preview, zoom, next/prev/black, pause video, stop music; stage display           | Done                      |
+| Mac app: universal `.app`, DMG, Vietnamese menu bar, Finder/Dock open, quit-with-unsaved prompt     | Done                      |
+| Size: DMG budget 10 MiB enforced in CI                                                              | Done, see numbers below   |
+| Window capture (Keynote/PowerPoint), camera, monitor names                                          | Not started               |
+
+## Documents, page views and zoom
+
+- **Conversion** (`convert.rs`): `Item::from_path` turns any Office/iWork/OpenDocument
+  file into a PDF item. The media cache's conversion thread calls `convert::to_pdf`,
+  which tries the matching iWork app, then LibreOffice. On macOS the AppleScript
+  exports into the iWork app's sandbox `tmp` folder and the file is then moved into
+  `~/Library/Caches/DT Show/documents` (`DT_SHOW_CACHE_DIR` overrides it). Error
+  -1743 means the user refused the Automation prompt (`NSAppleEventsUsageDescription`
+  in `Info.plist`). Timeout 300 s. Slide animations and embedded media are lost.
+- **Page views** (`model::page_cuts`): `Page`, `Halves`, `Width`. Width cuts a page into
+  evenly spaced, overlapping 16:9 bands; each band is one Next step. Rotation is
+  applied to the page size first, so a rotated landscape page gets fewer bands.
+  Documents of the text kind default to `Width`.
+- **Zoom** (`live.rs`): `zoom` 1–4 and `zoom_focus`; `content_min` keeps the frame
+  covered. Gestures in `App::zoom_gestures` serve the live preview and the audience
+  window. Hi-res PDF pages (4096 px) render when the page is shown larger than the
+  2400 px render.
+- **Phone preview** (`remote.rs`, `web/remote.html`): clients with `preview=1` get
+  384×216 RGB binary frames, cut from a screenshot of the main window's live preview
+  when the picture changes (at most every 150 ms) or once a second. Identical frames
+  are not resent. Pinch, drag and double-tap send `zoom`, `pan`, `zoom_reset`.
+- **Attached music** (`Item.music`): plays in the `music` slot like background music;
+  with `keep_playing` off it stops when the show leaves the item.
 
 ## How video and audio work
 
@@ -62,10 +90,12 @@ there.
 
 | Check                                                                                     | Where                   | Result                                                       |
 | ----------------------------------------------------------------------------------------- | ----------------------- | ------------------------------------------------------------ |
-| 23 unit tests (model, live, render, codec, playback decisions, remote)                    | Linux                   | Pass                                                         |
+| 34 unit tests (model, live, render, codec, convert with LibreOffice, playback, remote)    | Linux                   | Pass                                                         |
 | Unit tests incl. ImageIO, CoreGraphics PDF and AVFoundation probe                         | macOS CI                | Pass                                                         |
 | `cargo clippy --all-targets`, Linux and `aarch64-apple-darwin`                            | Linux                   | 0 warnings                                                   |
 | Playback UI (transport bar, K, auto-advance, music badge, time left) with the fake player | Linux, Xvfb screenshots | Looks right                                                  |
+| PPTX/DOCX/XLSX through LibreOffice, Width view, zoom, attached music, music menu          | Linux, Xvfb screenshots | Looks right                                                  |
+| Phone page in headless Chromium: preview frames, zoom/pan/pinch reach the audience        | Linux, Playwright       | Pass                                                         |
 | `--self-test-media`: AVPlayer plays fixture video and audio to the end, frames arrive     | macOS CI                | Pass: video 2.00 s, 36 frames, rgb(0, 80, 255); audio 1.45 s |
 | Universal build, DMG, size budget                                                         | macOS CI                | Pass: DMG 6.09 MB                                            |
 | Finder open + Dock quit smoke test                                                        | macOS CI                | Pass                                                         |
@@ -75,7 +105,10 @@ there.
 - what the UI looks like on macOS (fonts, emoji fallback, OpenGL renderer);
 - video on a real second display;
 - background-music ducking by ear;
-- the phone remote over real Wi-Fi.
+- the phone remote over real Wi-Fi, and pinch on a real phone;
+- conversion through Keynote, Pages and Numbers (the AppleScript, the Automation
+  prompt, the sandbox export folder);
+- trackpad pinch and two-finger scroll in the live preview and audience window.
 
 Do these first on a Mac with a projector or TV.
 

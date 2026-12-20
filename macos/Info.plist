@@ -34,6 +34,8 @@
 	<string>© 2026 DT Office. MIT License.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>DT Show dùng mạng Wi-Fi nội bộ để điện thoại điều khiển trình chiếu và để hiện màn sân khấu trên máy khác. Không có gì được gửi lên Internet.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>DT Show nhờ Keynote, Pages hoặc Numbers chuyển tệp PowerPoint, Word, Excel và Keynote sang PDF để trình chiếu. Tệp gốc không bị thay đổi.</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
@@ -52,7 +54,7 @@
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>Ảnh, PDF, video, nhạc và thư mục ảnh</string>
+			<string>Ảnh, PDF, tài liệu, video, nhạc và thư mục ảnh</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
 			<key>LSHandlerRank</key>
@@ -64,6 +66,21 @@
 				<string>public.movie</string>
 				<string>public.audio</string>
 				<string>public.folder</string>
+				<string>public.presentation</string>
+				<string>org.openxmlformats.presentationml.presentation</string>
+				<string>com.microsoft.powerpoint.ppt</string>
+				<string>com.apple.keynote.key</string>
+				<string>org.openxmlformats.wordprocessingml.document</string>
+				<string>com.microsoft.word.doc</string>
+				<string>public.rtf</string>
+				<string>com.apple.iwork.pages.sffpages</string>
+				<string>org.openxmlformats.spreadsheetml.sheet</string>
+				<string>com.microsoft.excel.xls</string>
+				<string>com.apple.iwork.numbers.sffnumbers</string>
+				<string>public.spreadsheet</string>
+				<string>org.oasis-open.opendocument.text</string>
+				<string>org.oasis-open.opendocument.presentation</string>
+				<string>org.oasis-open.opendocument.spreadsheet</string>
 			</array>
 		</dict>
 	</array>

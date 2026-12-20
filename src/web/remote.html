@@ -163,6 +163,50 @@
         color: var(--muted);
         padding: 30px 0;
       }
+      .screen {
+        position: relative;
+        aspect-ratio: 16 / 9;
+        background: #000;
+        border-radius: 10px;
+        overflow: hidden;
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      .screen canvas {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+      .screen .empty {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--muted);
+        font-size: 14px;
+        text-align: center;
+        padding: 0 12px;
+      }
+      .zoombar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 8px;
+      }
+      .zoombar button {
+        width: 48px;
+        height: 36px;
+        font-size: 20px;
+        border-radius: 10px;
+      }
+      .zoombar .pct {
+        flex: 1;
+        text-align: center;
+        color: var(--muted);
+        font-size: 13px;
+      }
     </style>
   </head>
   <body>
@@ -176,6 +220,18 @@
         ><span id="remaining" class="timer"></span>
       </div>
       <div id="cur" class="title">—</div>
+    </div>
+    <div class="card">
+      <div id="screen" class="screen">
+        <canvas id="preview" width="384" height="216"></canvas>
+        <div id="empty" class="empty">Chưa chiếu</div>
+      </div>
+      <div class="zoombar">
+        <button id="zoomOut" aria-label="Thu nhỏ">−</button>
+        <span id="zoomPct" class="pct">Chụm 2 ngón để phóng to · kéo để di chuyển</span>
+        <button id="zoomReset" aria-label="Về 100%">1:1</button>
+        <button id="zoomIn" aria-label="Phóng to">+</button>
+      </div>
     </div>
     <div class="card next">
       <div class="label">Kế tiếp</div>
@@ -197,12 +253,122 @@
       const $ = (id) => document.getElementById(id)
       let ws,
         retry = 0
+      function sendMsg(msg) {
+        if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg))
+      }
       function send(cmd) {
         if (ws && ws.readyState === 1) {
-          ws.send(JSON.stringify({ cmd }))
+          sendMsg({ cmd })
           if (navigator.vibrate) navigator.vibrate(15)
         }
       }
+      // ── Live preview: pinch to zoom, drag to move, double tap for 100% ──
+      const screen = $('screen')
+      const canvas = $('preview')
+      const g = canvas.getContext('2d')
+      function drawPreview(buf) {
+        const dv = new DataView(buf)
+        const w = dv.getUint16(0, true)
+        const h = dv.getUint16(2, true)
+        const rgb = new Uint8Array(buf, 4)
+        if (rgb.length < w * h * 3) return
+        if (canvas.width !== w) canvas.width = w
+        if (canvas.height !== h) canvas.height = h
+        const img = g.createImageData(w, h)
+        for (let i = 0, j = 0; i < w * h; i++, j += 3) {
+          img.data[i * 4] = rgb[j]
+          img.data[i * 4 + 1] = rgb[j + 1]
+          img.data[i * 4 + 2] = rgb[j + 2]
+          img.data[i * 4 + 3] = 255
+        }
+        g.putImageData(img, 0, 0)
+      }
+      const pointers = new Map()
+      let pending = { factor: 1, x: 0.5, y: 0.5, dx: 0, dy: 0 }
+      let frameQueued = false
+      let lastPinch = null
+      let lastTap = 0
+      function rel(e) {
+        const r = screen.getBoundingClientRect()
+        return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height }
+      }
+      function flush() {
+        frameQueued = false
+        const p = pending
+        pending = { factor: 1, x: p.x, y: p.y, dx: 0, dy: 0 }
+        if (Math.abs(p.factor - 1) > 0.001)
+          sendMsg({ cmd: 'zoom', factor: p.factor, x: p.x, y: p.y })
+        if (p.dx || p.dy) sendMsg({ cmd: 'pan', dx: p.dx, dy: p.dy })
+      }
+      function queue() {
+        if (!frameQueued) {
+          frameQueued = true
+          requestAnimationFrame(flush)
+        }
+      }
+      function pinchState() {
+        const [a, b] = [...pointers.values()]
+        return {
+          dist: Math.hypot(a.x - b.x, (a.y - b.y) * (9 / 16)),
+          mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+        }
+      }
+      screen.addEventListener('pointerdown', (e) => {
+        try {
+          screen.setPointerCapture(e.pointerId)
+        } catch (_) {
+          // Not every browser lets a page capture a touch; the gesture still works.
+        }
+        pointers.set(e.pointerId, rel(e))
+        lastPinch = pointers.size === 2 ? pinchState() : null
+        if (pointers.size === 1) {
+          const now = Date.now()
+          if (now - lastTap < 300) send('zoom_reset')
+          lastTap = now
+        }
+      })
+      screen.addEventListener('pointermove', (e) => {
+        if (!pointers.has(e.pointerId)) return
+        const prev = pointers.get(e.pointerId)
+        const cur = rel(e)
+        pointers.set(e.pointerId, cur)
+        if (pointers.size === 2) {
+          const now = pinchState()
+          if (lastPinch && lastPinch.dist > 0.01) {
+            pending.factor *= now.dist / lastPinch.dist
+            pending.x = now.mid.x
+            pending.y = now.mid.y
+            pending.dx += now.mid.x - lastPinch.mid.x
+            pending.dy += now.mid.y - lastPinch.mid.y
+          }
+          lastPinch = now
+        } else if (pointers.size === 1) {
+          pending.dx += cur.x - prev.x
+          pending.dy += cur.y - prev.y
+        }
+        queue()
+      })
+      function release(e) {
+        pointers.delete(e.pointerId)
+        lastPinch = pointers.size === 2 ? pinchState() : null
+      }
+      screen.addEventListener('pointerup', release)
+      screen.addEventListener('pointercancel', release)
+      screen.addEventListener(
+        'wheel',
+        (e) => {
+          e.preventDefault()
+          const p = rel(e)
+          pending.factor *= Math.exp(-e.deltaY / 300)
+          pending.x = p.x
+          pending.y = p.y
+          queue()
+        },
+        { passive: false },
+      )
+      $('zoomIn').onclick = () => sendMsg({ cmd: 'zoom', factor: 1.25, x: 0.5, y: 0.5 })
+      $('zoomOut').onclick = () => sendMsg({ cmd: 'zoom', factor: 0.8, x: 0.5, y: 0.5 })
+      $('zoomReset').onclick = () => send('zoom_reset')
       $('prev').onclick = () => send('prev')
       $('nextBtn').onclick = () => send('next')
       $('black').onclick = () => send('black')
@@ -236,6 +402,11 @@
         media.textContent = s.media_paused ? '▶ Phát' : '⏸ Tạm dừng'
         $('stopMusic').hidden = !s.music
         $('music').textContent = s.music ? '♪ ' + s.music : ''
+        const empty = $('empty')
+        empty.hidden = s.presenting && !s.blackout
+        empty.textContent = s.blackout ? 'Màn đen' : 'Chưa chiếu'
+        $('zoomPct').textContent =
+          s.zoom > 100 ? 'Phóng to ' + s.zoom + '%' : 'Chụm 2 ngón để phóng to · kéo để di chuyển'
       }
       function connect() {
         if (!token) {
@@ -243,13 +414,20 @@
           return
         }
         const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-        ws = new WebSocket(`${proto}://${location.host}/ws?t=${encodeURIComponent(token)}`)
+        ws = new WebSocket(
+          `${proto}://${location.host}/ws?t=${encodeURIComponent(token)}&preview=1`,
+        )
+        ws.binaryType = 'arraybuffer'
         ws.onopen = () => {
           retry = 0
           $('dot').classList.add('on')
           $('status').textContent = 'Đã kết nối'
         }
         ws.onmessage = (e) => {
+          if (e.data instanceof ArrayBuffer) {
+            drawPreview(e.data)
+            return
+          }
           try {
             render(JSON.parse(e.data))
           } catch (_) {}

@@ -109,6 +109,19 @@ impl Pdf {
         CGPDFDocument::number_of_pages(Some(&self.doc))
     }
 
+    /// Page size in points as viewers show it (crop box, the page's own rotation applied).
+    pub fn page_size(&self, page: usize) -> [f32; 2] {
+        let Some(page) = CGPDFDocument::page(Some(&self.doc), page + 1) else {
+            return [0.0, 0.0];
+        };
+        let bbox = CGPDFPage::box_rect(Some(&page), CGPDFBox::CropBox);
+        let (w, h) = (bbox.size.width as f32, bbox.size.height as f32);
+        match CGPDFPage::rotation_angle(Some(&page)).rem_euclid(360) {
+            90 | 270 => [h, w],
+            _ => [w, h],
+        }
+    }
+
     pub fn render(&self, page: usize, longest_side: u32) -> Result<ColorImage, String> {
         autoreleasepool(|_| {
             let page: CFRetained<CGPDFPage> = CGPDFDocument::page(Some(&self.doc), page + 1)

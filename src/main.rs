@@ -7,6 +7,7 @@
 
 mod app;
 mod codec;
+mod convert;
 mod demo;
 mod live;
 mod media;

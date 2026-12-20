@@ -39,6 +39,18 @@ impl Pdf {
         self.pdf.pages().len()
     }
 
+    /// Page size in points as viewers show it (the page's own rotation applied).
+    pub fn page_size(&self, page: usize) -> [f32; 2] {
+        self.pdf
+            .pages()
+            .get(page)
+            .map(|p| {
+                let (w, h) = p.render_dimensions();
+                [w, h]
+            })
+            .unwrap_or([0.0, 0.0])
+    }
+
     pub fn render(&self, page: usize, longest_side: u32) -> Result<ColorImage, String> {
         use hayro::hayro_interpret::InterpreterSettings;
         let pages = self.pdf.pages();

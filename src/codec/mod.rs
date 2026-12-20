@@ -25,6 +25,9 @@ use egui::ColorImage;
 pub const MAX_TEXTURE_SIDE: u32 = 3840;
 /// Longest side when rasterizing a PDF page.
 pub const PDF_RENDER_SIDE: u32 = 2400;
+/// Longest side of a sharper PDF page render, used when the page is shown enlarged
+/// (zoomed in, fitted to width or split in halves).
+pub const PDF_HIRES_SIDE: u32 = 4096;
 /// Longest side of a video poster frame (previews only).
 pub const POSTER_SIDE: u32 = 960;
 
@@ -43,6 +46,13 @@ impl PdfFile {
 
     pub fn page_count(&self) -> usize {
         self.0.page_count()
+    }
+
+    /// Size of every page in points, as displayed.
+    pub fn page_sizes(&self) -> Vec<[f32; 2]> {
+        (0..self.page_count())
+            .map(|i| self.0.page_size(i))
+            .collect()
     }
 
     /// Renders a 0-based page on white, longest side `longest_side` pixels.
@@ -147,6 +157,7 @@ pub(crate) mod tests {
         std::fs::write(&path, tiny_pdf(2)).unwrap();
         let pdf = PdfFile::open(&path).unwrap();
         assert_eq!(pdf.page_count(), 2);
+        assert_eq!(pdf.page_sizes(), vec![[800.0, 600.0]; 2]);
         let img = pdf.render(1, PDF_RENDER_SIDE).unwrap();
         let [w, h] = img.resolution();
         assert_eq!(

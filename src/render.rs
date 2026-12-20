@@ -9,9 +9,13 @@ use egui::{
     vec2,
 };
 
-use crate::live::{ActiveTransition, Live, format_remaining};
+use crate::codec::PDF_RENDER_SIDE;
+use crate::live::{ActiveTransition, Live, content_min, format_remaining};
 use crate::media::{Media, MediaKey};
-use crate::model::{Corner, Cursor, Fit, Item, ItemKind, Overlays, Rgb, Show, TransitionKind};
+use crate::model::{
+    Corner, Cursor, Fit, Item, ItemKind, Overlays, PageCut, PageView, Rgb, Show, TransitionKind,
+    rotated_size,
+};
 
 pub const CANVAS_W: f32 = 1920.0;
 pub const CANVAS_H: f32 = 1080.0;
@@ -59,8 +63,8 @@ pub fn paint_program(
     let now = Instant::now();
     let current = if live.blackout { None } else { live.current };
 
-    // Content area after zooming around `zoom_center`.
-    let content = zoomed_rect(canvas, live.zoom, live.zoom_center);
+    // Content area after zooming in on `zoom_focus`.
+    let content = zoomed_rect(canvas, live.zoom, live.zoom_focus);
 
     match live.transition.filter(|t| t.progress(now) < 1.0) {
         Some(tr) => paint_transition(
@@ -98,20 +102,14 @@ pub fn paint_program(
     }
 }
 
-pub fn zoomed_rect(canvas: Rect, zoom: f32, center: Pos2) -> Rect {
-    let zoom = zoom.clamp(1.0, 3.0);
-    if zoom == 1.0 {
-        return canvas;
-    }
-    let anchor = canvas.min + vec2(center.x * canvas.width(), center.y * canvas.height());
-    let size = canvas.size() * zoom;
-    let min = anchor - vec2(center.x * size.x, center.y * size.y);
-    // Keep the content covering the frame; never expose an edge.
-    let min = pos2(
-        min.x.clamp(canvas.max.x - size.x, canvas.min.x),
-        min.y.clamp(canvas.max.y - size.y, canvas.min.y),
-    );
-    Rect::from_min_size(min, size)
+/// Where the content goes when zoomed `zoom`× with the content point `focus`
+/// (normalized) at the middle of the frame. It always covers the whole frame.
+pub fn zoomed_rect(canvas: Rect, zoom: f32, focus: Pos2) -> Rect {
+    let (min, zoom) = content_min(zoom, focus);
+    Rect::from_min_size(
+        canvas.min + vec2(min.x * canvas.width(), min.y * canvas.height()),
+        canvas.size() * zoom,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -128,6 +126,29 @@ fn paint_transition(
     now: Instant,
 ) {
     let t = tr.progress(now);
+    // Within one PDF page (halves, fit-width bands) the view pans instead.
+    if let (Some(from), Some(to)) = (tr.from, to)
+        && from.index == to.index
+        && let Some(item) = show.items.get(to.index)
+        && let ItemKind::Pdf {
+            path,
+            view,
+            rotation,
+        } = &item.kind
+        && let Some(cuts) = media.page_cuts(path, *view, *rotation)
+        && let (Some(a), Some(b)) = (cuts.get(from.step), cuts.get(to.step))
+        && a.page == b.page
+    {
+        let lerp = |x: f32, y: f32| x + (y - x) * t;
+        let cut = PageCut {
+            page: a.page,
+            y0: lerp(a.y0, b.y0),
+            y1: lerp(a.y1, b.y1),
+        };
+        painter.rect_filled(content, 0.0, Color32::BLACK);
+        paint_page(painter, content, path, *rotation, cut, 1.0, media, who);
+        return;
+    }
     match tr.kind {
         TransitionKind::Slide => {
             let dx = canvas.width() * tr.direction;
@@ -245,20 +266,28 @@ pub fn paint_item(
                 );
             }
         }
-        ItemKind::Pdf { path } => {
+        ItemKind::Pdf {
+            path,
+            view,
+            rotation,
+        } => {
             painter.rect_filled(rect, 0.0, a(Color32::BLACK));
-            paint_texture(
-                painter,
-                rect,
-                &MediaKey::pdf_page(path, step),
-                Fit::Contain,
-                alpha,
-                media,
-                who,
-            );
-            let pages = media.page_count(path).unwrap_or(1);
-            if step + 1 < pages {
-                media.prefetch(&MediaKey::pdf_page(path, step + 1));
+            let cuts = media.page_cuts(path, *view, *rotation);
+            let cut = cuts
+                .as_ref()
+                .and_then(|c| c.get(step).copied())
+                .unwrap_or(PageCut {
+                    page: if *view == PageView::Page { step } else { 0 },
+                    y0: 0.0,
+                    y1: 1.0,
+                });
+            let hires = paint_page(painter, rect, path, *rotation, cut, alpha, media, who);
+            // The page after this one, at the same sharpness, so Next never waits.
+            let next = cuts
+                .as_ref()
+                .and_then(|c| c.iter().find(|n| n.page > cut.page).map(|n| n.page));
+            if let Some(page) = next {
+                media.prefetch(&MediaKey::pdf_page(path, page, hires));
             }
         }
         ItemKind::Text {
@@ -359,6 +388,82 @@ pub fn paint_item(
             }
         }
     }
+}
+
+/// Paints the band `cut` of a PDF page, rotated, fitted inside `rect`. Returns
+/// whether the sharper render was asked for.
+#[allow(clippy::too_many_arguments)]
+fn paint_page(
+    painter: &Painter,
+    rect: Rect,
+    path: &std::path::Path,
+    rotation: u16,
+    cut: PageCut,
+    alpha: f32,
+    media: &mut Media,
+    who: Audience,
+) -> bool {
+    let band = (cut.y1 - cut.y0).max(0.01);
+    let fit_band = |page: Vec2| {
+        let shown = vec2(page.x, page.y * band);
+        let scale = (rect.width() / shown.x).min(rect.height() / shown.y);
+        Rect::from_center_size(rect.center(), shown * scale)
+    };
+    // The page size decides the resolution: a page shown larger than the standard
+    // render (zoomed in, fit to width) gets the sharper one.
+    let ppp = painter.pixels_per_point();
+    let hires = media
+        .page_sizes(path)
+        .and_then(|s| s.get(cut.page).copied())
+        .is_some_and(|size| {
+            let [w, h] = rotated_size(size, rotation);
+            let dest = fit_band(vec2(w, h));
+            let longest = dest.width().max(dest.height() / band) * ppp;
+            longest > PDF_RENDER_SIDE as f32 * 1.15
+        });
+    let Some(tex) = media.page_texture(path, cut.page, hires) else {
+        if who == Audience::Operator {
+            let key = MediaKey::pdf_page(path, cut.page, hires);
+            let msg = if media.converting(path) {
+                "Đang chuyển tài liệu sang PDF…".to_string()
+            } else {
+                match media.error(&key) {
+                    Some(e) => format!("Không mở được tệp\n{e}"),
+                    None => "Đang tải…".to_string(),
+                }
+            };
+            hint(painter, rect, &msg, alpha);
+        }
+        return hires;
+    };
+    let [tw, th] = tex.resolution();
+    let [w, h] = rotated_size([tw as f32, th as f32], rotation);
+    let dest = fit_band(vec2(w, h));
+    // Corners of the band on the displayed page, mapped back to the unrotated bitmap.
+    let to_uv = |u: f32, v: f32| match (rotation / 90) % 4 {
+        1 => pos2(v, 1.0 - u),
+        2 => pos2(1.0 - u, 1.0 - v),
+        3 => pos2(1.0 - v, u),
+        _ => pos2(u, v),
+    };
+    let tint = Color32::WHITE.gamma_multiply(alpha);
+    let mut mesh = egui::Mesh::with_texture(tex.id());
+    for (pos, uv) in [
+        (dest.left_top(), to_uv(0.0, cut.y0)),
+        (dest.right_top(), to_uv(1.0, cut.y0)),
+        (dest.right_bottom(), to_uv(1.0, cut.y1)),
+        (dest.left_bottom(), to_uv(0.0, cut.y1)),
+    ] {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos,
+            uv,
+            color: tint,
+        });
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(Shape::mesh(mesh));
+    hires
 }
 
 fn paint_texture(
@@ -547,6 +652,15 @@ mod tests {
 
     #[test]
     fn zoom_keeps_content_covering_canvas() {
+        let canvas = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0));
+        assert_eq!(zoomed_rect(canvas, 1.0, pos2(0.5, 0.5)), canvas);
+        let z = zoomed_rect(canvas, 2.0, pos2(0.5, 0.5));
+        assert_eq!(z.center(), canvas.center());
+        assert_eq!(z.size(), canvas.size() * 2.0);
+    }
+
+    #[test]
+    fn zoom_clamps_at_the_edges() {
         let canvas = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0));
         let z = zoomed_rect(canvas, 3.0, pos2(0.0, 0.0));
         assert_eq!(z.min, Pos2::ZERO);

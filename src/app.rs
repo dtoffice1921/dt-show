@@ -8,11 +8,12 @@ use egui::{
     TextureHandle, Ui, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
 };
 
-use crate::live::{Live, Stroke, Tool, format_duration, format_remaining};
-use crate::media::Media;
+use crate::live::{Live, MAX_ZOOM, Stroke, Tool, format_duration, format_remaining};
+use crate::media::{Media, MediaKey};
 use crate::model::{
-    Corner, Cursor, FILE_EXTENSION, Fit, Item, ItemKind, Show, TransitionKind, first_presentable,
-    next_cursor, prev_cursor, step_count,
+    AUDIO_EXTENSIONS, Corner, Cursor, FILE_EXTENSION, Fit, Item, ItemKind, ItemMusic, PageView,
+    Show, TransitionKind, UNSUPPORTED_MEDIA, extension_of, file_dialog_filters, first_presentable,
+    next_cursor, prev_cursor, rotated_size,
 };
 use crate::platform::{self, MenuAction, NativeMenu, SHORTCUT};
 use crate::remote::{ItemInfo, ListEntry, RemoteCmd, RemoteServer, Snapshot};
@@ -40,6 +41,9 @@ enum Action {
     /// Pause or resume the live video / sound.
     MediaPlayPause,
     StopMusic,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
 }
 
 pub struct DtShowApp {
@@ -59,6 +63,14 @@ pub struct DtShowApp {
     toast: Option<(String, Instant)>,
     confirm_discard: Option<PendingFileAction>,
     native_menu: NativeMenu,
+    /// When the phone preview was last captured, and what was on screen then.
+    preview_taken: Option<(Instant, u64)>,
+    /// Where the live preview ("Đang chiếu") was painted this frame, in points of
+    /// the main window: the phone preview is cut out of a screenshot of it.
+    live_canvas: Option<egui::Rect>,
+    /// Phones connected at the last frame: a new one closes the QR window, which
+    /// would otherwise sit on top of the live preview the phone is shown.
+    phones: usize,
 }
 
 #[derive(Clone)]
@@ -94,6 +106,9 @@ impl DtShowApp {
             toast: None,
             confirm_discard: None,
             native_menu: NativeMenu::new(ctx),
+            preview_taken: None,
+            live_canvas: None,
+            phones: 0,
         };
         match open {
             Some(path) => app.open_path(path),
@@ -121,8 +136,7 @@ impl DtShowApp {
         if let Some(show) = shows.into_iter().last() {
             self.request_file_action(PendingFileAction::OpenPath(show), ctx);
         }
-        let items: Vec<Item> = media.iter().filter_map(|p| Item::from_path(p)).collect();
-        self.insert_items(items);
+        self.add_paths(&media);
     }
 
     fn toggle_remote(&mut self) {
@@ -158,6 +172,7 @@ impl DtShowApp {
                 self.saved_show = show.clone();
                 self.show = show;
                 self.selected = first_presentable(&self.show.items);
+                self.prepare_documents();
                 log::info!("opened show {}", path.display());
                 self.notify(format!("Đã mở {}", path.display()));
                 self.file = Some(path);
@@ -232,10 +247,59 @@ impl DtShowApp {
 
     // ───────────────────────── show control ─────────────────────────
 
+    /// Steps of each item (PDF pages or page parts), for playlist navigation.
     fn pages(&self) -> impl Fn(&Item) -> Option<usize> + '_ {
         |item| match &item.kind {
-            ItemKind::Pdf { path } => self.media.page_count(path),
+            ItemKind::Pdf {
+                path,
+                view,
+                rotation,
+            } => self
+                .media
+                .page_cuts(path, *view, *rotation)
+                .map(|c| c.len()),
             _ => None,
+        }
+    }
+
+    /// "Trang 2/10" or "Trang 2/10 · phần 1/3" for a step of a PDF item.
+    fn step_label(&self, item: &Item, step: usize) -> Option<String> {
+        let ItemKind::Pdf {
+            path,
+            view,
+            rotation,
+        } = &item.kind
+        else {
+            return None;
+        };
+        let cuts = self.media.page_cuts(path, *view, *rotation)?;
+        let pages = self.media.page_count(path)?;
+        let cut = cuts.get(step)?;
+        let parts: Vec<_> = cuts.iter().filter(|c| c.page == cut.page).collect();
+        if parts.len() > 1 {
+            let k = parts.iter().position(|c| *c == cut).unwrap_or(0);
+            Some(format!(
+                "Trang {}/{pages} · phần {}/{}",
+                cut.page + 1,
+                k + 1,
+                parts.len()
+            ))
+        } else if pages > 1 {
+            Some(format!("Trang {}/{pages}", cut.page + 1))
+        } else {
+            None
+        }
+    }
+
+    /// Starts converting documents (PowerPoint, Word…) right away, so they are ready
+    /// by the time they go live.
+    fn prepare_documents(&mut self) {
+        for item in &self.show.items {
+            if let ItemKind::Pdf { path, .. } = &item.kind
+                && crate::convert::needs_conversion(path)
+            {
+                self.media.prefetch(&MediaKey::pdf_page(path, 0, false));
+            }
         }
     }
 
@@ -290,6 +354,9 @@ impl DtShowApp {
             Action::Stop => self.stop_presenting(),
             Action::MediaPlayPause => self.media.playback.toggle_pause_main(),
             Action::StopMusic => self.media.playback.stop_music(),
+            Action::ZoomIn => self.live.zoom_at(1.25, pos2(0.5, 0.5)),
+            Action::ZoomOut => self.live.zoom_at(0.8, pos2(0.5, 0.5)),
+            Action::ZoomReset => self.live.reset_zoom(),
         }
     }
 
@@ -418,6 +485,7 @@ impl DtShowApp {
             items.splice(at..at, new_items);
         });
         self.selected = Some(at + n - 1);
+        self.prepare_documents();
     }
 
     fn move_item(&mut self, from: usize, mut to: usize) {
@@ -447,13 +515,51 @@ impl DtShowApp {
     }
 
     fn add_files_dialog(&mut self) {
-        if let Some(paths) = rfd::FileDialog::new()
-            .add_filter("Ảnh, PDF, video và nhạc", &crate::model::MEDIA_EXTENSIONS)
-            .pick_files()
-        {
-            let items: Vec<Item> = paths.iter().filter_map(|p| Item::from_path(p)).collect();
-            self.insert_items(items);
+        let mut dialog = rfd::FileDialog::new();
+        for (label, exts) in file_dialog_filters() {
+            dialog = dialog.add_filter(label, &exts);
         }
+        if let Some(paths) = dialog.pick_files() {
+            self.add_paths(&paths);
+        }
+    }
+
+    /// Adds files after the selected item, explaining the ones it cannot show.
+    fn add_paths(&mut self, paths: &[PathBuf]) {
+        let mut skipped = Vec::new();
+        let items: Vec<Item> = paths
+            .iter()
+            .filter_map(|p| {
+                let it = Item::from_path(p);
+                if it.is_none() {
+                    skipped.push(p);
+                }
+                it
+            })
+            .collect();
+        self.insert_items(items);
+        if skipped.is_empty() {
+            return;
+        }
+        let video = skipped
+            .iter()
+            .any(|p| UNSUPPORTED_MEDIA.contains(&extension_of(p).as_str()));
+        let names: Vec<String> = skipped
+            .iter()
+            .take(3)
+            .map(|p| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            })
+            .collect();
+        let more = if skipped.len() > 3 { " …" } else { "" };
+        let advice = if video {
+            "Máy Mac không phát được định dạng này: hãy chuyển sang MP4 (video) hoặc MP3/M4A (nhạc), ví dụ bằng HandBrake."
+        } else {
+            "Định dạng chưa hỗ trợ."
+        };
+        self.notify(format!("Bỏ qua {}{more}. {advice}", names.join(", ")));
     }
 
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
@@ -479,21 +585,7 @@ impl DtShowApp {
             }
             return;
         }
-        let mut skipped = 0;
-        let items: Vec<Item> = dropped
-            .iter()
-            .filter_map(|p| {
-                let it = Item::from_path(p);
-                skipped += usize::from(it.is_none());
-                it
-            })
-            .collect();
-        self.insert_items(items);
-        if skipped > 0 {
-            self.notify(format!(
-                "Bỏ qua {skipped} tệp không hỗ trợ (hiện nhận ảnh, PDF và thư mục ảnh)."
-            ));
-        }
+        self.add_paths(&dropped);
     }
 
     // ───────────────────────── frame loop ─────────────────────────
@@ -529,25 +621,25 @@ impl DtShowApp {
         let items = &self.show.items;
         let info = |c: Cursor| {
             let item = items.get(c.index)?;
-            let steps = step_count(item, self.pages()(item));
             Some(ItemInfo {
                 title: item.title.clone(),
                 kind: item.kind.label().into(),
                 notes: item.notes.clone(),
-                step: (steps > 1).then(|| format!("Trang {}/{}", c.step + 1, steps)),
+                step: self.step_label(item, c.step),
             })
         };
         let remaining = self.remaining();
         let media = self.media.playback.main_info();
-        let music = self.media.playback.music_info().and_then(|m| {
-            let item = items.iter().find(|i| i.id == m.item)?;
-            Some(if m.paused {
-                format!("{} (tạm dừng)", item.title)
+        let music = self.media.playback.music_info().map(|m| {
+            let title = self.music_title(m.item);
+            if m.paused {
+                format!("{title} (tạm dừng)")
             } else {
-                item.title.clone()
-            })
+                title
+            }
         });
         Snapshot {
+            zoom: (self.live.zoom * 100.0).round() as u32,
             media_paused: media.map(|m| m.paused || m.finished),
             music,
             title: self.show.title.clone(),
@@ -614,6 +706,15 @@ fn presenter_keys(ctx: &egui::Context) -> Vec<Action> {
         if any(i, &[Key::K]) {
             v.push(Action::MediaPlayPause);
         }
+        if any(i, &[Key::Plus, Key::Equals]) {
+            v.push(Action::ZoomIn);
+        }
+        if any(i, &[Key::Minus]) {
+            v.push(Action::ZoomOut);
+        }
+        if any(i, &[Key::Num0]) {
+            v.push(Action::ZoomReset);
+        }
         v
     })
 }
@@ -656,6 +757,9 @@ impl eframe::App for DtShowApp {
                 RemoteCmd::Goto(i) => self.go_live(i),
                 RemoteCmd::PlayPause => actions.push(Action::MediaPlayPause),
                 RemoteCmd::StopMusic => actions.push(Action::StopMusic),
+                RemoteCmd::Zoom { factor, x, y } => self.live.zoom_at(factor, pos2(x, y)),
+                RemoteCmd::Pan { dx, dy } => self.live.pan(vec2(dx, dy)),
+                RemoteCmd::ZoomReset => self.live.reset_zoom(),
             }
         }
         if self.live.presenting && !self.live.blackout && self.should_auto_advance() {
@@ -672,10 +776,14 @@ impl eframe::App for DtShowApp {
         self.bottom_bar(ui, &mut actions);
         self.playlist_panel(ui, &ctx);
         self.inspector_panel(ui);
+        self.live_canvas = None;
         egui::CentralPanel::default().show(ui, |ui| self.center(ui));
 
         if self.live.presenting {
             actions.extend(self.audience_window(&ctx));
+            if self.remote.wants_preview() {
+                self.capture_preview(&ctx);
+            }
         }
         if self.stage_window {
             self.stage_viewport(&ctx);
@@ -782,6 +890,18 @@ impl DtShowApp {
                 if black.clicked() {
                     actions.push(Action::ToggleBlack);
                 }
+                let music_title = self
+                    .media
+                    .playback
+                    .music_info()
+                    .map(|m| self.music_title(m.item));
+                let label = match &music_title {
+                    Some(t) => RichText::new(format!("♪ {}", truncate(t, 22))).color(MUSIC_BLUE),
+                    None => RichText::new("♪ Nhạc"),
+                };
+                ui.menu_button(label, |ui| self.music_menu(ui))
+                    .response
+                    .on_hover_text("Nhạc nền, nhạc kèm mục, loa phát");
 
                 ui.separator();
                 ui.label("Màn khán giả:");
@@ -861,7 +981,7 @@ impl DtShowApp {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
-                        RichText::new("Kéo ảnh, PDF, video, nhạc vào cửa sổ để thêm  ·  → Kế  ·  ← Trước  ·  B Màn đen  ·  K Dừng/phát video  ·  F5 Chiếu")
+                        RichText::new("Kéo ảnh, PDF, PowerPoint, Word, video, nhạc vào cửa sổ  ·  → Kế  ·  ← Trước  ·  B Màn đen  ·  K Dừng/phát  ·  + − 0 Phóng to  ·  F5 Chiếu")
                             .weak()
                             .small(),
                     );
@@ -878,7 +998,7 @@ impl DtShowApp {
                 ui.heading("Danh sách chiếu");
             });
             ui.horizontal_wrapped(|ui| {
-                if ui.button("＋ Tệp…").on_hover_text("Ảnh, PDF, video, nhạc").clicked() {
+                if ui.button("＋ Tệp…").on_hover_text("Ảnh, PDF, PowerPoint, Keynote, Word, Excel, video, nhạc").clicked() {
                     self.add_files_dialog();
                 }
                 if ui.button("＋ Thư mục ảnh…").clicked()
@@ -927,7 +1047,7 @@ impl DtShowApp {
                     ui.add_space(30.0);
                     ui.vertical_centered(|ui| {
                         ui.label(RichText::new("Danh sách trống").size(16.0));
-                        ui.label(RichText::new("Kéo ảnh, PDF, video, nhạc hoặc thư mục ảnh vào đây,\nhoặc dùng các nút ＋ ở trên.").weak());
+                        ui.label(RichText::new("Kéo ảnh, PDF, PowerPoint, Keynote, Word, Excel,\nvideo, nhạc hoặc thư mục ảnh vào đây,\nhoặc dùng các nút ＋ ở trên.").weak());
                     });
                 }
                 for idx in 0..self.show.items.len() {
@@ -1091,14 +1211,67 @@ impl DtShowApp {
                     let n = self.media.folder_images(path).len();
                     ui.label(RichText::new(format!("{n} ảnh")).weak());
                 }
-                ItemKind::Pdf { path } => {
+                ItemKind::Pdf {
+                    path,
+                    view,
+                    rotation,
+                } => {
                     path_row(ui, path, &mut reload);
-                    match self.media.page_count(path) {
-                        Some(n) => {
-                            ui.label(RichText::new(format!("{n} trang · phím Kế lật trang")).weak())
+                    let error = self
+                        .media
+                        .error(&MediaKey::pdf_page(path, 0, false))
+                        .map(str::to_owned);
+                    let status = if self.media.converting(path) {
+                        RichText::new("Đang chuyển sang PDF… (lần sau mở ngay)").weak()
+                    } else if let Some(e) = error {
+                        RichText::new(e).color(Color32::from_rgb(235, 90, 90))
+                    } else {
+                        match self.media.page_count(path) {
+                            Some(n) => {
+                                RichText::new(format!("{n} trang · phím Kế lật trang")).weak()
+                            }
+                            None => RichText::new("Đang đọc số trang…").weak(),
                         }
-                        None => ui.label(RichText::new("Đang đọc số trang…").weak()),
                     };
+                    ui.label(status);
+                    ui.horizontal(|ui| {
+                        ui.label("Hiện trang:");
+                        egui::ComboBox::from_id_salt("page_view")
+                            .selected_text(view.label())
+                            .show_ui(ui, |ui| {
+                                for v in PageView::ALL {
+                                    ui.selectable_value(view, v, v.label());
+                                }
+                            });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Xoay trang:");
+                        if ui.button("⟲ 90°").on_hover_text("Xoay trái").clicked() {
+                            *rotation = (*rotation + 270) % 360;
+                        }
+                        if ui.button("⟳ 90°").on_hover_text("Xoay phải").clicked() {
+                            *rotation = (*rotation + 90) % 360;
+                        }
+                        ui.label(RichText::new(format!("{rotation}°")).weak());
+                    });
+                    let portrait = self
+                        .media
+                        .page_sizes(path)
+                        .and_then(|s| s.first().copied())
+                        .is_some_and(|size| {
+                            let [w, h] = rotated_size(size, *rotation);
+                            h > w * 1.05
+                        });
+                    if portrait && *view == PageView::Page {
+                        ui.label(
+                            RichText::new(
+                                "Trang dọc (A4): chọn \"Vừa chiều ngang\" để chữ to nhất trên máy chiếu, \
+                                 phím Kế cuộn xuống từng đoạn. Trang có nội dung nằm ngang thì xoay 90°.",
+                            )
+                            .small()
+                            .color(Color32::from_rgb(242, 182, 50)),
+                        );
+                    }
                 }
                 ItemKind::Text {
                     text,
@@ -1242,6 +1415,10 @@ impl DtShowApp {
                         );
                     }
                 });
+                if !matches!(item.kind, ItemKind::Audio { .. } | ItemKind::Video { .. }) {
+                    ui.add_space(4.0);
+                    music_attach_ui(ui, &mut item.music);
+                }
                 ui.add_space(4.0);
                 ui.label("Ghi chú (chỉ bạn và màn sân khấu thấy):");
                 ui.add(
@@ -1409,10 +1586,30 @@ impl DtShowApp {
                 self.live.clear_drawings(&self.show.items);
             }
             ui.separator();
+            ui.spacing_mut().slider_width = 70.0;
+            let center = pos2(0.5, 0.5);
             ui.label("Phóng to");
-            ui.add(egui::Slider::new(&mut self.live.zoom, 1.0..=3.0).show_value(false))
-                .on_hover_text("Hoặc Ctrl + cuộn chuột trên khung");
+            if ui.small_button("－").on_hover_text("Phím -").clicked() {
+                self.live.zoom_at(0.8, center);
+            }
+            let mut zoom = self.live.zoom;
+            if ui
+                .add(egui::Slider::new(&mut zoom, 1.0..=MAX_ZOOM).show_value(false))
+                .on_hover_text(
+                    "Chụm hai ngón trên trackpad (hoặc ⌘ + cuộn) trên khung để phóng to chỗ đó; \
+                     kéo hoặc cuộn hai ngón để di chuyển; bấm đúp để về 100%",
+                )
+                .changed()
+            {
+                self.live.zoom_at(zoom / self.live.zoom, center);
+            }
+            if ui.small_button("＋").on_hover_text("Phím +").clicked() {
+                self.live.zoom_at(1.25, center);
+            }
             ui.label(format!("{:.0}%", self.live.zoom * 100.0));
+            if self.live.zoom > 1.0 && ui.small_button("100%").on_hover_text("Phím 0").clicked() {
+                self.live.reset_zoom();
+            }
         });
 
         ui.add_space(4.0);
@@ -1432,6 +1629,7 @@ impl DtShowApp {
             egui::Rect::from_min_size(pos2(live_outer.min.x, live_outer.min.y), live_canvas.size());
 
         let resp = ui.allocate_rect(live_canvas, Sense::click_and_drag());
+        self.live_canvas = Some(live_canvas);
         paint_program(
             ui.painter(),
             live_canvas,
@@ -1511,11 +1709,9 @@ impl DtShowApp {
                     &mut self.media,
                     Audience::Operator,
                 );
-                let steps = step_count(item, self.pages()(item));
-                let title = if steps > 1 {
-                    format!("{} · trang {}/{}", item.title, c.step + 1, steps)
-                } else {
-                    item.title.clone()
+                let title = match self.step_label(item, c.step) {
+                    Some(step) => format!("{} · {}", item.title, step.to_lowercase()),
+                    None => item.title.clone(),
                 };
                 side_ui.label(RichText::new(title).strong());
             }
@@ -1603,7 +1799,7 @@ impl DtShowApp {
             });
         }
         if let Some(m) = self.media.playback.music_info() {
-            let title = title_of(m.item);
+            let title = self.music_title(m.item);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("♪ Nhạc nền: {title}")).color(MUSIC_BLUE));
                 if ui
@@ -1631,20 +1827,11 @@ impl DtShowApp {
 
     /// Pen / highlighter / laser on the live preview; the audience sees it at once.
     fn draw_interaction(&mut self, ui: &Ui, resp: &egui::Response, canvas: egui::Rect) {
-        // Ctrl + scroll (or pinch) zooms around the pointer.
-        if resp.hovered() {
-            let zoom = ui.input(|i| i.zoom_delta());
-            if zoom != 1.0 {
-                if let Some(p) = resp.hover_pos() {
-                    self.live.zoom_center = render::normalize(canvas, p);
-                }
-                self.live.zoom = (self.live.zoom * zoom).clamp(1.0, 3.0);
-            }
-        }
+        self.zoom_gestures(ui, resp, canvas, self.live.tool == Tool::None);
         if !self.live.presenting || self.live.current.is_none() {
             return;
         }
-        let content = render::zoomed_rect(canvas, self.live.zoom, self.live.zoom_center);
+        let content = render::zoomed_rect(canvas, self.live.zoom, self.live.zoom_focus);
         let to_norm = |p: egui::Pos2| render::normalize(content, p);
         match self.live.tool {
             Tool::None => {}
@@ -1684,6 +1871,207 @@ impl DtShowApp {
         }
     }
 
+    /// Pinch (or ⌘ + scroll) zooms around the pointer; two-finger scroll pans while
+    /// zoomed; with `hand`, dragging pans and a double click returns to 100%.
+    fn zoom_gestures(&mut self, ui: &Ui, resp: &egui::Response, canvas: egui::Rect, hand: bool) {
+        if resp.hovered() {
+            let (zoom, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta));
+            let at = resp
+                .hover_pos()
+                .map_or(pos2(0.5, 0.5), |p| render::normalize(canvas, p));
+            if zoom != 1.0 {
+                self.live.zoom_at(zoom, at);
+            } else if self.live.zoom > 1.0 && scroll != egui::Vec2::ZERO {
+                self.live.pan(scroll / canvas.size());
+            }
+        }
+        if !hand {
+            return;
+        }
+        if self.live.zoom > 1.0 {
+            if resp.dragged() {
+                self.live.pan(resp.drag_delta() / canvas.size());
+                ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+            } else if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::Grab);
+            }
+        }
+        if resp.double_clicked() {
+            self.live.reset_zoom();
+        }
+    }
+
+    fn audience_id(&self) -> ViewportId {
+        ViewportId::from_hash_of(("audience", self.audience_monitor, self.audience_fullscreen))
+    }
+
+    /// Sends what the audience sees to phones showing the preview: on every change
+    /// (at most ~6 per second) and once a second for clocks and video.
+    fn capture_preview(&mut self, ctx: &egui::Context) {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.live.current.hash(&mut h);
+        self.live.blackout.hash(&mut h);
+        self.live.zoom.to_bits().hash(&mut h);
+        self.live.zoom_focus.x.to_bits().hash(&mut h);
+        self.live.zoom_focus.y.to_bits().hash(&mut h);
+        self.live.transition.is_some().hash(&mut h);
+        self.live
+            .strokes
+            .values()
+            .map(Vec::len)
+            .sum::<usize>()
+            .hash(&mut h);
+        self.live
+            .drawing
+            .as_ref()
+            .map(|d| d.points.len())
+            .hash(&mut h);
+        self.live
+            .laser
+            .map(|p| (p.x.to_bits(), p.y.to_bits()))
+            .hash(&mut h);
+        let sig = h.finish();
+        // Clocks, video and countdowns change without any input: keep a frame a second.
+        ctx.request_repaint_after(Duration::from_secs(1));
+        let due = match self.preview_taken {
+            None => true,
+            Some((at, last)) => {
+                let age = at.elapsed();
+                (sig != last && age > Duration::from_millis(150)) || age > Duration::from_secs(1)
+            }
+        };
+        if !due {
+            return;
+        }
+        // eframe's glow backend never answers a screenshot of an immediate viewport
+        // such as the audience window, so the frame is cut out of the main window's
+        // live preview instead: the same picture, drawn by the same code.
+        let Some(live) = self.live_canvas else {
+            return;
+        };
+        self.preview_taken = Some((Instant::now(), sig));
+        let ppp = ctx.pixels_per_point();
+        let area = egui::Rect::from_min_max(
+            (live.min.to_vec2() * ppp).to_pos2(),
+            (live.max.to_vec2() * ppp).to_pos2(),
+        )
+        .shrink(1.0);
+        let sink = self.remote.preview_sink();
+        ctx.send_viewport_cmd_to(
+            ViewportId::ROOT,
+            ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+                sink.send(crate::remote::preview_from_screenshot(&img, Some(area)));
+            })),
+        );
+    }
+
+    /// Name of the playing background track: a music item's title, or the file name
+    /// of music attached to a slide ("nhạc (kèm Khai mạc)").
+    fn music_title(&self, owner: uuid::Uuid) -> String {
+        let Some(item) = self.show.items.iter().find(|i| i.id == owner) else {
+            return String::new();
+        };
+        match &item.music {
+            Some(m) if !matches!(item.kind, ItemKind::Audio { .. }) => {
+                let name = m
+                    .path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                format!("{name} (kèm {})", item.title)
+            }
+            _ => item.title.clone(),
+        }
+    }
+
+    fn music_menu(&mut self, ui: &mut Ui) {
+        ui.set_min_width(320.0);
+        ui.set_max_width(340.0);
+        if let Some(m) = self.media.playback.music_info() {
+            let title = self.music_title(m.item);
+            let owner = self.show.items.iter_mut().find(|i| i.id == m.item);
+            ui.label(RichText::new(format!("♪ Đang phát: {title}")).color(MUSIC_BLUE));
+            ui.horizontal(|ui| {
+                if ui
+                    .button(if m.paused {
+                        "Tiếp tục"
+                    } else {
+                        "Tạm dừng"
+                    })
+                    .clicked()
+                {
+                    self.media.playback.toggle_pause_music();
+                }
+                if ui.button("■ Tắt nhạc").clicked() {
+                    self.media.playback.stop_music();
+                }
+            });
+            if let Some(item) = owner {
+                let volume = match &mut item.kind {
+                    ItemKind::Audio { volume, .. } => Some(volume),
+                    _ => item.music.as_mut().map(|m| &mut m.volume),
+                };
+                if let Some(v) = volume {
+                    volume_row(ui, v);
+                }
+            }
+        } else {
+            ui.label(RichText::new("Chưa phát nhạc nền.").weak());
+        }
+        ui.separator();
+        if ui
+            .button("＋ Chọn bài và phát ngay…")
+            .on_hover_text("Thêm bài vào danh sách làm nhạc nền và phát luôn, không đổi màn khán giả (nhạc đón khách, giải lao)")
+            .clicked()
+        {
+            ui.close();
+            if let Some(path) = pick_music() {
+                let title = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let item = Item::new(title, ItemKind::audio(path.clone()));
+                let id = item.id;
+                self.insert_items(vec![item]);
+                if let Err(e) = self.media.playback.start_music(id, &path) {
+                    self.notify(format!("Không phát được nhạc: {e}"));
+                }
+            }
+        }
+        let target = self.selected.filter(|&i| {
+            self.show.items.get(i).is_some_and(|it| {
+                it.is_presentable()
+                    && !matches!(it.kind, ItemKind::Audio { .. } | ItemKind::Video { .. })
+            })
+        });
+        let attach = ui
+            .add_enabled(
+                target.is_some(),
+                egui::Button::new("♪ Gắn nhạc vào mục đang chọn…"),
+            )
+            .on_hover_text("Nhạc bắt đầu khi mục đó được chiếu; chỉnh tiếp ở khung bên phải")
+            .on_disabled_hover_text("Chọn một mục (ảnh, PDF, chữ…) trong danh sách trước");
+        if attach.clicked() {
+            ui.close();
+            if let (Some(i), Some(path)) = (target, pick_music()) {
+                self.show.items[i].music = Some(ItemMusic::new(path));
+            }
+        }
+        ui.separator();
+        ui.label(
+            RichText::new(
+                "Nhạc và tiếng video phát ra loa đang chọn của máy Mac: loa máy, tai nghe, \
+                 loa Bluetooth, hoặc qua HDMI ra máy chiếu/TV. Đổi ở Cài đặt hệ thống › Âm thanh › Đầu ra.",
+            )
+            .weak(),
+        );
+        if cfg!(target_os = "macos") && ui.button("Mở cài đặt Âm thanh…").clicked() {
+            platform::open_sound_settings();
+            ui.close();
+        }
+    }
+
     /// Audience window: only the program output, nothing else.
     fn audience_window(&mut self, ctx: &egui::Context) -> Vec<Action> {
         let mut builder = ViewportBuilder::default()
@@ -1696,8 +2084,7 @@ impl DtShowApp {
                 .with_fullscreen(true)
                 .with_decorations(false);
         }
-        let id =
-            ViewportId::from_hash_of(("audience", self.audience_monitor, self.audience_fullscreen));
+        let id = self.audience_id();
         let mut actions = Vec::new();
         let mut close = false;
         ctx.show_viewport_immediate(id, builder, |ui, _class| {
@@ -1712,10 +2099,12 @@ impl DtShowApp {
                 &mut self.media,
                 Audience::Public,
             );
-            let resp = ui.allocate_rect(rect, Sense::click());
+            let resp = ui.allocate_rect(rect, Sense::click_and_drag());
             if resp.hovered() && self.audience_fullscreen {
                 ui.ctx().set_cursor_icon(CursorIcon::None);
             }
+            // Pinch on the trackpad works here too (e.g. mirrored displays).
+            self.zoom_gestures(ui, &resp, canvas, true);
             // Clicker / keyboard while the audience window has focus.
             actions.extend(presenter_keys(ui.ctx()));
             if ui.input(|i| i.key_pressed(Key::Escape) || i.viewport().close_requested()) {
@@ -1750,6 +2139,12 @@ impl DtShowApp {
     }
 
     fn qr_window(&mut self, ctx: &egui::Context) {
+        let phones = self.remote.phones();
+        if phones > self.phones && self.show_qr {
+            self.show_qr = false;
+            self.notify("📱 Điện thoại đã kết nối");
+        }
+        self.phones = phones;
         if !self.show_qr {
             return;
         }
@@ -2006,6 +2401,64 @@ fn fit_row(ui: &mut Ui, fit: &mut Fit) {
         ui.selectable_value(fit, Fit::Contain, "Vừa khung");
         ui.selectable_value(fit, Fit::Cover, "Phủ kín");
     });
+}
+
+fn pick_music() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .add_filter("Nhạc", AUDIO_EXTENSIONS)
+        .pick_file()
+}
+
+/// "Nhạc kèm" in the inspector: a track that starts when the item goes live.
+fn music_attach_ui(ui: &mut Ui, music: &mut Option<ItemMusic>) {
+    ui.label(RichText::new("♪ Nhạc kèm").strong());
+    let Some(m) = music else {
+        if ui
+            .button("Chọn nhạc…")
+            .on_hover_text("Nhạc bắt đầu khi mục này được chiếu, ví dụ nhạc nền cho slide ảnh")
+            .clicked()
+            && let Some(p) = pick_music()
+        {
+            *music = Some(ItemMusic::new(p));
+        }
+        return;
+    };
+    let mut remove = false;
+    ui.horizontal(|ui| {
+        let name = m
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        ui.label(RichText::new(truncate(&name, 28)).color(MUSIC_BLUE))
+            .on_hover_text(m.path.display().to_string());
+        if ui.small_button("Đổi…").clicked()
+            && let Some(p) = pick_music()
+        {
+            m.path = p;
+        }
+        if ui.small_button("Bỏ").clicked() {
+            remove = true;
+        }
+    });
+    volume_row(ui, &mut m.volume);
+    ui.checkbox(&mut m.looping, "Lặp lại");
+    ui.checkbox(&mut m.keep_playing, "Phát tiếp khi sang mục sau")
+        .on_hover_text("Tắt: nhạc nhỏ dần rồi dừng khi chuyển khỏi mục này");
+    if remove {
+        *music = None;
+    }
+}
+
+/// Shortens `s` to `max` characters with an ellipsis.
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut t: String = s.chars().take(max.saturating_sub(1)).collect();
+        t.push('…');
+        t
+    }
 }
 
 fn sanitize_file_name(s: &str) -> String {

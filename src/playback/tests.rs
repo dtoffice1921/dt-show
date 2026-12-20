@@ -281,3 +281,81 @@ fn broken_file_reports_once_without_retrying() {
     assert_eq!(rig.opened(), 0);
     assert!(rig.playback.main_info().is_none());
 }
+
+#[test]
+fn music_attached_to_a_slide_follows_its_settings() {
+    use crate::model::ItemMusic;
+    let mut rig = Rig::new();
+    // Item 1 (text) carries music that keeps playing; item 4 carries music that stops.
+    rig.show.items[1].music = Some(ItemMusic::new("kem-theo.mp3".into()));
+    let mut short = ItemMusic::new("chi-muc-nay.mp3".into());
+    short.keep_playing = false;
+    short.volume = 0.3;
+    rig.show
+        .items
+        .push(Item::new("Ảnh có nhạc", ItemKind::default_text()));
+    rig.show.items[4].music = Some(short);
+
+    rig.go(1);
+    let first = rig.player(0);
+    assert!(first.borrow().path.ends_with("kem-theo.mp3"));
+    assert!(first.borrow().playing);
+    assert!(
+        rig.playback.main_info().is_none(),
+        "nhạc kèm ở khe nhạc nền"
+    );
+
+    rig.go(1);
+    assert_eq!(
+        rig.opened(),
+        1,
+        "chiếu lại cùng mục không mở lại bài đang phát"
+    );
+
+    // Leaving the item: music that keeps playing goes on.
+    rig.go(0);
+    rig.tick();
+    assert_eq!(
+        rig.playback.music_info().unwrap().item,
+        rig.show.items[0].id
+    );
+    assert_eq!(rig.opened(), 2, "mục nhạc nền thay bài");
+    rig.tick();
+    assert!(!first.borrow().playing, "bài cũ tắt dần");
+
+    // Music that belongs to its item only stops when the show moves on.
+    rig.go(4);
+    let short = rig.player(2);
+    rig.tick();
+    assert!(short.borrow().playing);
+    assert_eq!(short.borrow().volume, 0.3);
+    rig.go(1);
+    rig.tick();
+    let now = rig.playback.music_info().unwrap();
+    assert_eq!(now.item, rig.show.items[1].id, "mục 1 lại có nhạc kèm");
+    rig.go(4);
+    rig.tick();
+    rig.go(0);
+    rig.tick();
+    rig.go(2);
+    rig.tick();
+    rig.tick();
+    // Removing the attached music stops it.
+    rig.go(1);
+    rig.tick();
+    assert!(rig.playback.music_info().is_some());
+    rig.show.items[1].music = None;
+    rig.tick();
+    assert!(rig.playback.music_info().is_none());
+
+    // Leaving an item whose music should not carry on.
+    rig.go(4);
+    rig.tick();
+    assert!(rig.playback.music_info().is_some());
+    rig.go(2);
+    rig.tick();
+    assert!(
+        rig.playback.music_info().is_none(),
+        "nhạc chỉ cho mục này thì dừng khi chuyển mục"
+    );
+}

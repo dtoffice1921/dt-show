@@ -39,6 +39,10 @@ Read `HANDOFF.md` for the current state and open work.
      shown under DT Show › Giấy phép mã nguồn mở….
    - Only add media you made or that is CC0, never stock clips or logos. Test
      fixtures are generated (ffmpeg test sources, solid-color images).
+10. **Documents are converted by apps already on the Mac, never by a bundled
+    engine.** `convert.rs` drives Keynote/Pages/Numbers (AppleScript through
+    `osascript`) or LibreOffice (`soffice --headless`), off the UI thread, and caches
+    the PDF by path, size and mtime. Everything after conversion is the PDF path.
 
 ## Layout
 
@@ -48,12 +52,13 @@ src/
   model.rs       .dtshow format and playlist navigation (pure, unit-tested)
   live.rs        runtime state: live item, transitions, timers, drawings
   render.rs      paints a 1920×1080 reference frame; shared by audience screen and previews
-  media.rs       still-media cache (worker thread + textures); owns `Playback`
+  media.rs       still-media cache (worker + conversion threads, textures, LRU); owns `Playback`
+  convert.rs     Office/iWork documents → PDF (Keynote/Pages/Numbers, LibreOffice), cache
   codec/         image / PDF / poster decoding
     apple.rs       ImageIO, CoreGraphics PDF, AVAssetImageGenerator (macOS)
     portable.rs    `image` + `hayro` crates (Linux/Windows dev builds only)
   playback/      live video and audio
-    mod.rs         Playback: `main` slot (live item) + `music` slot (background track)
+    mod.rs         Playback: `main` slot (live item) + `music` slot (background or attached track)
     avf.rs         AVPlayer + AVPlayerItemVideoOutput (macOS)
     fake.rs        synthetic player, `DT_SHOW_FAKE_MEDIA=1`
     tests.rs       playback decisions with a scripted player
@@ -103,6 +108,13 @@ test. Edit web pages with prettier formatting (`npx prettier --write src/web/*.h
 - The renderer is glow (OpenGL) on every platform. wgpu would add about 3 MB per
   architecture. If Apple ever removes OpenGL, switch eframe to `wgpu` (one feature
   flag) and re-check the budget.
+- eframe's glow backend never completes `ViewportCommand::Screenshot` for an
+  immediate viewport (the audience window). The phone preview is cut out of a
+  screenshot of the main window's live preview instead (`App::capture_preview`).
+- Phone gestures are pointer events on the preview canvas (`touch-action: none`).
+  `setPointerCapture` can throw; keep it in `try`.
+- Zoom keeps the content covering the 16:9 frame (`live::content_min`). Changing
+  item resets it (`Live::go_to`).
 - There are no bundled default fonts. Inter covers Latin and Vietnamese. Emoji and
   symbols come from the OS font fallback (`system_fonts`). Timers use Menlo, read
   from the system at startup.

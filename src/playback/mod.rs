@@ -2,9 +2,10 @@
 //!
 //! There are two slots. `main` plays the live item when it is a video, or audio that
 //! belongs to that item only; it starts when the item goes live and stops when the
-//! show moves on. `music` holds a background track (walk-in, break music): it keeps
-//! playing across items until it is stopped or another background track starts, and
-//! it ducks while a video with sound plays.
+//! show moves on. `music` holds a background track (walk-in, break music, or music
+//! attached to a slide): it keeps playing across items until it is stopped or
+//! another track starts, and it ducks while a video with sound plays. Music attached
+//! with "keep playing" off fades out when the show leaves its item.
 //!
 //! Decoding is the OS's job (AVFoundation on macOS, hardware accelerated); this module
 //! only decides what plays, and uploads new video frames to one texture per session
@@ -324,46 +325,46 @@ impl Playback {
             None => self.retire_main(),
         }
 
-        // ── music slot: a background track starts once per take of its item, so
-        // stopping it while the item is still live does not restart it ──
+        // ── music slot: a track starts once per take of its item, so stopping it
+        // while the item is still live does not restart it ──
         if let Some(item) = live_item
-            && let ItemKind::Audio {
-                path,
-                background: true,
-                ..
-            } = &item.kind
+            && let Some((path, _, _)) = item.music_track()
             && self.music_take != Some((item.id, live.item_started))
         {
             self.music_take = Some((item.id, live.item_started));
-            if self.music.as_ref().is_none_or(|m| m.item != item.id)
-                && let Err(e) = self.start_music_inner(item.id, path, live.item_started)
-            {
+            let playing = self
+                .music
+                .as_ref()
+                .is_some_and(|m| m.item == item.id && m.path == path);
+            if !playing && let Err(e) = self.start_music_inner(item.id, path, live.item_started) {
                 log::warn!("không phát được {}: {e}", path.display());
                 self.failed = Some((item.id, live.item_started, e));
             }
         }
-        let music_item = self
-            .music
-            .as_ref()
-            .map(|m| show.items.iter().find(|i| i.id == m.item).map(|i| &i.kind));
-        match music_item {
-            Some(Some(ItemKind::Audio {
-                volume, looping, ..
-            })) => {
-                let main_audible = self
-                    .main
-                    .as_ref()
-                    .is_some_and(|s| s.playing && s.volume > 0.0);
-                if let Some(m) = &mut self.music {
-                    m.volume = *volume;
-                    m.looping = *looping;
-                    // Duck under a live video or sound that is actually playing.
-                    m.gain.target = if main_audible { 0.0 } else { 1.0 };
+        if let Some(m) = &self.music {
+            let owner = show.items.iter().find(|i| i.id == m.item);
+            let track = owner.and_then(|i| i.music_track());
+            // Attached music that should not outlive its item.
+            let left_behind = owner
+                .and_then(|i| i.music.as_ref())
+                .is_some_and(|a| !a.keep_playing)
+                && live_item.is_none_or(|i| i.id != m.item);
+            match track {
+                Some((path, volume, looping)) if path == m.path && !left_behind => {
+                    let main_audible = self
+                        .main
+                        .as_ref()
+                        .is_some_and(|s| s.playing && s.volume > 0.0);
+                    if let Some(m) = &mut self.music {
+                        m.volume = volume;
+                        m.looping = looping;
+                        // Duck under a live video or sound that is actually playing.
+                        m.gain.target = if main_audible { 0.0 } else { 1.0 };
+                    }
                 }
+                // Deleted item, music removed or replaced, or left behind.
+                _ => self.stop_music(),
             }
-            // The item was deleted from the playlist.
-            Some(_) => self.stop_music(),
-            None => {}
         }
 
         if let Some(s) = &mut self.main {

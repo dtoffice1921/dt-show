@@ -43,6 +43,40 @@ pub struct Item {
     pub notes: String,
     #[serde(default)]
     pub transition: Transition,
+    /// Music that starts when this item goes live.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub music: Option<ItemMusic>,
+}
+
+/// A track attached to an item ("Nhạc kèm"): it starts in the background-music slot
+/// when the item goes live.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ItemMusic {
+    pub path: PathBuf,
+    /// 0.0 – 1.0.
+    #[serde(default = "full_volume")]
+    pub volume: f32,
+    #[serde(default = "yes")]
+    pub looping: bool,
+    /// Keeps playing under the following items; otherwise it fades out when the show
+    /// moves on.
+    #[serde(default = "yes")]
+    pub keep_playing: bool,
+}
+
+impl ItemMusic {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            volume: 1.0,
+            looping: true,
+            keep_playing: true,
+        }
+    }
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Item {
@@ -53,6 +87,26 @@ impl Item {
             kind,
             notes: String::new(),
             transition: Transition::default(),
+            music: None,
+        }
+    }
+
+    /// Volume, looping and path of the music this item starts, if any: a background
+    /// music item, or music attached to another item.
+    pub fn music_track(&self) -> Option<(&Path, f32, bool)> {
+        match &self.kind {
+            ItemKind::Audio {
+                path,
+                volume,
+                looping,
+                background: true,
+                ..
+            } => Some((path, *volume, *looping)),
+            ItemKind::Audio { .. } | ItemKind::Video { .. } => None,
+            _ => self
+                .music
+                .as_ref()
+                .map(|m| (m.path.as_path(), m.volume, m.looping)),
         }
     }
 
@@ -63,6 +117,14 @@ impl Item {
             .or_else(|| path.file_name())
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        // Keynote, Pages and Numbers files can be folders (packages).
+        if ext == "pdf" || document_kind(&ext).is_some() {
+            return Some(Self::new(title, ItemKind::pdf(path.to_path_buf())));
+        }
         if path.is_dir() {
             return Some(Self::new(
                 title,
@@ -70,15 +132,6 @@ impl Item {
                     path: path.to_path_buf(),
                     interval_secs: 5.0,
                     fit: Fit::Contain,
-                },
-            ));
-        }
-        let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
-        if ext == "pdf" {
-            return Some(Self::new(
-                title,
-                ItemKind::Pdf {
-                    path: path.to_path_buf(),
                 },
             ));
         }
@@ -107,30 +160,86 @@ impl Item {
     }
 }
 
-pub fn is_image_extension(ext: &str) -> bool {
-    matches!(
-        ext,
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "heic" | "tif" | "tiff"
-    )
+/// Images ImageIO decodes on macOS (camera RAW included). Linux development builds
+/// decode only PNG, JPEG, GIF, WebP and BMP.
+pub const IMAGE_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "avif", "tif", "tiff", "psd",
+    "ico", "jp2", "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2",
+];
+/// Containers AVFoundation plays.
+pub const VIDEO_EXTENSIONS: &[&str] = &["mp4", "m4v", "mov", "3gp"];
+pub const AUDIO_EXTENSIONS: &[&str] = &[
+    "mp3", "m4a", "m4b", "aac", "wav", "aif", "aiff", "aifc", "caf", "flac",
+];
+/// Presentations, text documents and spreadsheets: converted to PDF (`convert.rs`).
+pub const SLIDES_EXTENSIONS: &[&str] =
+    &["pptx", "ppt", "pps", "ppsx", "pptm", "potx", "key", "odp"];
+pub const TEXT_DOC_EXTENSIONS: &[&str] = &[
+    "docx", "doc", "docm", "dotx", "rtf", "rtfd", "odt", "pages", "txt", "md", "html", "htm",
+];
+pub const SHEET_EXTENSIONS: &[&str] = &["xlsx", "xls", "xlsm", "csv", "numbers", "ods"];
+/// Formats AVFoundation cannot open, with the advice shown when one is dropped.
+pub const UNSUPPORTED_MEDIA: &[&str] = &[
+    "mkv", "avi", "webm", "wmv", "flv", "mpg", "mpeg", "ts", "mts", "m2ts", "vob", "ogg", "ogv",
+    "opus", "wma",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocKind {
+    Slides,
+    Text,
+    Sheet,
 }
 
-/// Containers AVFoundation plays.
+pub fn document_kind(ext: &str) -> Option<DocKind> {
+    if SLIDES_EXTENSIONS.contains(&ext) {
+        Some(DocKind::Slides)
+    } else if TEXT_DOC_EXTENSIONS.contains(&ext) {
+        Some(DocKind::Text)
+    } else if SHEET_EXTENSIONS.contains(&ext) {
+        Some(DocKind::Sheet)
+    } else {
+        None
+    }
+}
+
+pub fn is_image_extension(ext: &str) -> bool {
+    IMAGE_EXTENSIONS.contains(&ext)
+}
+
 pub fn is_video_extension(ext: &str) -> bool {
-    matches!(ext, "mp4" | "m4v" | "mov")
+    VIDEO_EXTENSIONS.contains(&ext)
 }
 
 pub fn is_audio_extension(ext: &str) -> bool {
-    matches!(
-        ext,
-        "mp3" | "m4a" | "aac" | "wav" | "aif" | "aiff" | "caf" | "flac"
-    )
+    AUDIO_EXTENSIONS.contains(&ext)
 }
 
-/// Every extension the add-files dialog offers.
-pub const MEDIA_EXTENSIONS: [&str; 21] = [
-    "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "tif", "tiff", "pdf", "mp4", "m4v", "mov",
-    "mp3", "m4a", "aac", "wav", "aif", "aiff", "caf", "flac",
-];
+/// Lower-case extension of a path ("" when it has none).
+pub fn extension_of(path: &Path) -> String {
+    path.extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+/// Filters for the add-files dialog: (label, extensions). The first one has them all.
+pub fn file_dialog_filters() -> Vec<(&'static str, Vec<&'static str>)> {
+    let docs: Vec<&str> = std::iter::once("pdf")
+        .chain(SLIDES_EXTENSIONS.iter().copied())
+        .chain(TEXT_DOC_EXTENSIONS.iter().copied())
+        .chain(SHEET_EXTENSIONS.iter().copied())
+        .collect();
+    let groups = [
+        ("PDF, PowerPoint, Keynote, Word, Excel…", docs),
+        ("Ảnh", IMAGE_EXTENSIONS.to_vec()),
+        ("Video", VIDEO_EXTENSIONS.to_vec()),
+        ("Nhạc", AUDIO_EXTENSIONS.to_vec()),
+    ];
+    let all = groups.iter().flat_map(|(_, e)| e.iter().copied()).collect();
+    std::iter::once(("Tất cả tệp DT Show mở được", all))
+        .chain(groups)
+        .collect()
+}
 
 fn full_volume() -> f32 {
     1.0
@@ -183,9 +292,16 @@ pub enum ItemKind {
         interval_secs: f32,
         fit: Fit,
     },
-    /// Each page is a step: Next flips pages, then moves to the next item.
+    /// A PDF, or a document converted to PDF (PowerPoint, Keynote, Word, Excel…).
+    /// Each page, or each part of a page (`view`), is a step: Next flips through
+    /// them, then moves to the next item.
     Pdf {
         path: PathBuf,
+        #[serde(default)]
+        view: PageView,
+        /// Extra clockwise rotation in degrees: 0, 90, 180 or 270.
+        #[serde(default)]
+        rotation: u16,
     },
     Text {
         text: String,
@@ -249,7 +365,12 @@ impl ItemKind {
             ItemKind::Section { .. } => "Phần",
             ItemKind::Image { .. } => "Ảnh",
             ItemKind::ImageFolder { .. } => "Thư mục ảnh",
-            ItemKind::Pdf { .. } => "PDF",
+            ItemKind::Pdf { path, .. } => match document_kind(&extension_of(path)) {
+                None => "PDF",
+                Some(DocKind::Slides) => "Trình chiếu",
+                Some(DocKind::Text) => "Văn bản",
+                Some(DocKind::Sheet) => "Bảng tính",
+            },
             ItemKind::Text { .. } => "Chữ",
             ItemKind::Countdown { .. } => "Đếm ngược",
             ItemKind::Clock { .. } => "Đồng hồ",
@@ -273,6 +394,20 @@ impl ItemKind {
             ItemKind::Blank { .. } => "■",
             ItemKind::Video { .. } => "🎬",
             ItemKind::Audio { .. } => "♪",
+        }
+    }
+
+    /// A PDF or document item. Text documents (A4/Letter pages) start in "fit width"
+    /// so the text is as large as the screen allows.
+    pub fn pdf(path: PathBuf) -> Self {
+        let view = match document_kind(&extension_of(&path)) {
+            Some(DocKind::Text) => PageView::Width,
+            _ => PageView::Page,
+        };
+        ItemKind::Pdf {
+            path,
+            view,
+            rotation: 0,
         }
     }
 
@@ -302,7 +437,7 @@ impl ItemKind {
         match self {
             ItemKind::Image { path, .. }
             | ItemKind::ImageFolder { path, .. }
-            | ItemKind::Pdf { path }
+            | ItemKind::Pdf { path, .. }
             | ItemKind::Video { path, .. }
             | ItemKind::Audio { path, .. } => Some(path),
             _ => None,
@@ -327,6 +462,113 @@ impl ItemKind {
         }
     }
 }
+
+/// How a PDF page fills the 16:9 screen.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PageView {
+    /// The whole page; a portrait page leaves wide black bars.
+    #[default]
+    Page,
+    /// A portrait page in two steps, top half then bottom half.
+    Halves,
+    /// The page as wide as the screen; Next scrolls down a screen at a time.
+    Width,
+}
+
+impl PageView {
+    pub const ALL: [PageView; 3] = [PageView::Page, PageView::Halves, PageView::Width];
+    pub fn label(self) -> &'static str {
+        match self {
+            PageView::Page => "Cả trang",
+            PageView::Halves => "Nửa trang (2 bước mỗi trang)",
+            PageView::Width => "Vừa chiều ngang (cuộn xuống)",
+        }
+    }
+}
+
+/// The band of a page shown in one step: full width, from `y0` to `y1` of the page
+/// height (0 = top), measured on the page as displayed (after rotation).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageCut {
+    pub page: usize,
+    pub y0: f32,
+    pub y1: f32,
+}
+
+/// Page size as displayed after an extra clockwise rotation.
+pub fn rotated_size(size: [f32; 2], rotation: u16) -> [f32; 2] {
+    if (rotation / 90) % 2 == 1 {
+        [size[1], size[0]]
+    } else {
+        size
+    }
+}
+
+/// The steps of a PDF item. `sizes` are the page sizes in points (any unit), after the
+/// PDF's own rotation.
+pub fn page_cuts(sizes: &[[f32; 2]], view: PageView, rotation: u16) -> Vec<PageCut> {
+    const FRAME_ASPECT: f32 = CANVAS_ASPECT;
+    let mut cuts = Vec::new();
+    for (page, size) in sizes.iter().enumerate() {
+        let [w, h] = rotated_size(*size, rotation);
+        let whole = PageCut {
+            page,
+            y0: 0.0,
+            y1: 1.0,
+        };
+        if w <= 0.0 || h <= 0.0 {
+            cuts.push(whole);
+            continue;
+        }
+        match view {
+            PageView::Page => cuts.push(whole),
+            // Only portrait pages are split; a landscape half would be smaller.
+            PageView::Halves if h > w * 1.05 => {
+                cuts.push(PageCut {
+                    page,
+                    y0: 0.0,
+                    y1: 0.5,
+                });
+                cuts.push(PageCut {
+                    page,
+                    y0: 0.5,
+                    y1: 1.0,
+                });
+            }
+            PageView::Halves => cuts.push(whole),
+            PageView::Width => {
+                // Height of a screen-shaped band at full page width, as a fraction of the page.
+                let band = (w / FRAME_ASPECT) / h;
+                if band >= 0.999 {
+                    cuts.push(whole);
+                    continue;
+                }
+                // Evenly spaced bands that overlap a little, first at the top, last at the bottom.
+                let n = (1.0 / band).ceil() as usize;
+                for i in 0..n {
+                    let y0 = (1.0 - band) * i as f32 / (n - 1) as f32;
+                    cuts.push(PageCut {
+                        page,
+                        y0,
+                        y1: y0 + band,
+                    });
+                }
+            }
+        }
+    }
+    if cuts.is_empty() {
+        cuts.push(PageCut {
+            page: 0,
+            y0: 0.0,
+            y1: 1.0,
+        });
+    }
+    cuts
+}
+
+/// Width / height of the audience frame (1920×1080).
+pub const CANVAS_ASPECT: f32 = 16.0 / 9.0;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum TransitionKind {
@@ -481,6 +723,9 @@ impl Show {
             if let Some(path) = item.kind.path_mut() {
                 fix(path);
             }
+            if let Some(m) = &mut item.music {
+                fix(&mut m.path);
+            }
         }
         if let Some(p) = &mut self.overlays.logo.path {
             fix(p);
@@ -499,6 +744,9 @@ impl Show {
             if let Some(path) = item.kind.path_mut() {
                 fix(path);
             }
+            if let Some(m) = &mut item.music {
+                fix(&mut m.path);
+            }
         }
         if let Some(p) = &mut self.overlays.logo.path {
             fix(p);
@@ -506,17 +754,18 @@ impl Show {
     }
 }
 
-/// Live position: item `index`, sub-step `step` (PDF page).
+/// Live position: item `index`, sub-step `step` (a PDF page, or part of one).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Cursor {
     pub index: usize,
     pub step: usize,
 }
 
-/// Number of steps in an item. PDFs have one per page; `page_count` is `None` until known.
-pub fn step_count(item: &Item, page_count: Option<usize>) -> usize {
+/// Number of steps in an item. PDFs have one per page or page part; `steps` is
+/// `None` until the file has been read.
+pub fn step_count(item: &Item, steps: Option<usize>) -> usize {
     match item.kind {
-        ItemKind::Pdf { .. } => page_count.unwrap_or(1).max(1),
+        ItemKind::Pdf { .. } => steps.unwrap_or(1).max(1),
         _ => 1,
     }
 }
@@ -585,12 +834,7 @@ mod tests {
                 },
             ),
             Item::new("Chờ", ItemKind::default_countdown()),
-            Item::new(
-                "Slide",
-                ItemKind::Pdf {
-                    path: "a.pdf".into(),
-                },
-            ),
+            Item::new("Slide", ItemKind::pdf("a.pdf".into())),
             Item::new(
                 "Phần 2",
                 ItemKind::Section {
@@ -726,6 +970,113 @@ mod tests {
             }
             other => panic!("sai loại mục: {other:?}"),
         }
-        assert!(Item::from_path(Path::new("x/a.txt")).is_none());
+        assert!(Item::from_path(Path::new("x/a.xyz")).is_none());
+        assert!(Item::from_path(Path::new("x/phim.mkv")).is_none());
+    }
+
+    #[test]
+    fn documents_become_pdf_items_with_a_fitting_view() {
+        let kind = |p: &str| Item::from_path(Path::new(p)).unwrap().kind;
+        match kind("x/Báo cáo.docx") {
+            ItemKind::Pdf { view, rotation, .. } => {
+                assert_eq!(view, PageView::Width, "văn bản A4 mặc định vừa chiều ngang");
+                assert_eq!(rotation, 0);
+            }
+            other => panic!("sai loại mục: {other:?}"),
+        }
+        for p in [
+            "x/Slide.PPTX",
+            "x/a.key",
+            "x/b.xlsx",
+            "x/c.numbers",
+            "x/d.pdf",
+        ] {
+            assert!(
+                matches!(
+                    kind(p),
+                    ItemKind::Pdf {
+                        view: PageView::Page,
+                        ..
+                    }
+                ),
+                "{p}"
+            );
+        }
+        assert_eq!(kind("x/Slide.pptx").label(), "Trình chiếu");
+        assert_eq!(kind("x/a.xlsx").label(), "Bảng tính");
+        assert_eq!(kind("x/a.pdf").label(), "PDF");
+
+        let filters = file_dialog_filters();
+        let all = &filters[0].1;
+        for ext in [
+            "pdf", "pptx", "key", "docx", "xlsx", "png", "heic", "mov", "mp3",
+        ] {
+            assert!(all.contains(&ext), "{ext}");
+        }
+    }
+
+    #[test]
+    fn old_pdf_items_and_attached_music_round_trip() {
+        let kind: ItemKind = serde_json::from_str(r#"{"type":"pdf","path":"a.pdf"}"#).unwrap();
+        assert_eq!(
+            kind,
+            ItemKind::Pdf {
+                path: "a.pdf".into(),
+                view: PageView::Page,
+                rotation: 0,
+            }
+        );
+        let mut item = Item::new("Ảnh", ItemKind::default_text());
+        let json = serde_json::to_string(&item).unwrap();
+        assert!(!json.contains("music"), "không ghi trường rỗng: {json}");
+        item.music = Some(ItemMusic::new("nhac.mp3".into()));
+        let back: Item = serde_json::from_str(&serde_json::to_string(&item).unwrap()).unwrap();
+        assert_eq!(back, item);
+        assert_eq!(back.music_track(), Some((Path::new("nhac.mp3"), 1.0, true)));
+        // Old music fields default to looping and playing on.
+        let m: ItemMusic = serde_json::from_str(r#"{"path":"a.mp3"}"#).unwrap();
+        assert!(m.looping && m.keep_playing);
+    }
+
+    #[test]
+    fn page_cuts_split_portrait_pages() {
+        let a4 = [595.0, 842.0];
+        let slide = [960.0, 540.0];
+        let whole = |page| PageCut {
+            page,
+            y0: 0.0,
+            y1: 1.0,
+        };
+        assert_eq!(
+            page_cuts(&[a4, slide], PageView::Page, 0),
+            vec![whole(0), whole(1)]
+        );
+        let halves = page_cuts(&[a4, slide], PageView::Halves, 0);
+        assert_eq!(halves.len(), 3, "trang ngang không chia đôi");
+        assert_eq!((halves[0].y0, halves[0].y1), (0.0, 0.5));
+        assert_eq!((halves[1].y0, halves[1].y1), (0.5, 1.0));
+        assert_eq!(halves[2], whole(1));
+
+        // A4 at full width is about 2.5 screens tall: three overlapping bands.
+        let width = page_cuts(&[a4, slide], PageView::Width, 0);
+        assert_eq!(width.len(), 4);
+        let band = (595.0 / CANVAS_ASPECT) / 842.0;
+        assert_eq!(width[0].y0, 0.0);
+        assert!((width[2].y1 - 1.0).abs() < 1e-5, "dải cuối chạm đáy trang");
+        for c in &width[..3] {
+            assert!((c.y1 - c.y0 - band).abs() < 1e-5);
+        }
+        assert!(width[1].y0 < width[0].y1, "các dải chồng lên nhau một chút");
+        assert_eq!(width[3], whole(1));
+
+        // Rotated a quarter turn, the A4 page is landscape: no halves, and at full
+        // width it is only a little taller than the screen (two bands).
+        assert_eq!(page_cuts(&[a4], PageView::Halves, 270), vec![whole(0)]);
+        let turned = page_cuts(&[a4], PageView::Width, 90);
+        assert_eq!(turned.len(), 2);
+        assert_eq!((turned[0].y0, turned[1].y1), (0.0, 1.0));
+        // A 16:9 slide fits as it is in every view.
+        assert_eq!(page_cuts(&[slide], PageView::Width, 0), vec![whole(0)]);
+        assert_eq!(page_cuts(&[], PageView::Width, 0), vec![whole(0)]);
     }
 }

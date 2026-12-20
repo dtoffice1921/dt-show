@@ -84,6 +84,18 @@ pub fn pump_os_events(wait: std::time::Duration) {
     std::thread::sleep(wait);
 }
 
+/// Opens the Sound settings, where the Mac's audio output is chosen (speakers,
+/// headphones, Bluetooth, HDMI to a projector).
+pub fn open_sound_settings() {
+    #[cfg(target_os = "macos")]
+    {
+        let url = "x-apple.systempreferences:com.apple.preference.sound";
+        if let Err(e) = std::process::Command::new("/usr/bin/open").arg(url).spawn() {
+            log::warn!("không mở được cài đặt Âm thanh: {e}");
+        }
+    }
+}
+
 /// Label prefix for keyboard shortcuts in the UI.
 pub const SHORTCUT: &str = if cfg!(target_os = "macos") {
     "⌘"
