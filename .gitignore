@@ -1,3 +1,1 @@
 /target
-# The repo root ignores .claude/; this app ships its own project skills.
-!.claude/

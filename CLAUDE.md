@@ -18,10 +18,8 @@ Read `HANDOFF.md` for the current state and open work.
    thread only uploads finished pixels.
 4. **Repaint only when something moves.** `needs_animation()` and
    `Playback::sync` request repaints. An idle app must not redraw at 60 fps.
-5. **UI strings are Vietnamese; code comments and docs are English.** The repo's CI
-   rejects Han characters in comments (`tools/check-english-comments.mjs`).
-   Vietnamese in comments is not wanted either. Test assertion messages may be
-   Vietnamese.
+5. **UI strings are Vietnamese; code comments and docs are English.** Test
+   assertion messages may be Vietnamese.
 6. **The `.dtshow` format is a promise.** Every new field gets `#[serde(default)]`
    (or `default = "…"`), so files from older versions still open. Bump
    `FORMAT_VERSION` only for breaking changes. Media paths next to the show file
@@ -31,6 +29,16 @@ Read `HANDOFF.md` for the current state and open work.
 8. **The remote stays local and token-gated.** It is off by default, uses a new
    token on every start, and a WebSocket without the token gets 401. Do not add
    cloud services or telemetry.
+9. **Licenses travel with the app.**
+   - The code is MIT (`LICENSE`).
+   - Dependencies must be permissive: the accepted list is in `about.toml`.
+   - After changing dependencies, run
+     `cargo about generate -o THIRD-PARTY-LICENSES.html about.hbs` and commit the
+     result. CI fails if the file is stale.
+   - `build-app.sh` copies it, `LICENSE` and the font's `OFL.txt` into the app,
+     shown under DT Show › Giấy phép mã nguồn mở….
+   - Only add media you made or that is CC0, never stock clips or logos. Test
+     fixtures are generated (ffmpeg test sources, solid-color images).
 
 ## Layout
 

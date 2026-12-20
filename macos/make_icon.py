@@ -1,6 +1,6 @@
 """Draws the DT Show app icon and writes AppIcon.icns plus a 256 px PNG.
 
-Run from rust/dt-show: python3 macos/make_icon.py  (needs Pillow).
+Run from the repo root: python3 macos/make_icon.py  (needs Pillow).
 """
 from PIL import Image, ImageDraw, ImageFilter
 

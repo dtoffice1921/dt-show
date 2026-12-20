@@ -1,0 +1,57 @@
+name: CI
+
+# Fast checks on Linux: formatting, clippy (also type-checking the macOS code via
+# the Apple targets, which needs no SDK), unit tests, and that the bundled
+# third-party license notices match Cargo.lock.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch, 2026-07
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy (Linux)
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Clippy (macOS code, type-checked from Linux)
+        run: cargo clippy --locked --all-targets --target aarch64-apple-darwin -- -D warnings
+
+      - name: Unit tests
+        run: cargo test --locked
+
+      - name: Third-party license notices are up to date
+        run: |
+          cargo install cargo-about --locked --features cli --version 0.9.3
+          cargo about generate -o "$RUNNER_TEMP/licenses.html" about.hbs
+          if ! diff -q THIRD-PARTY-LICENSES.html "$RUNNER_TEMP/licenses.html"; then
+            echo "::error::Dependencies changed: run 'cargo about generate -o THIRD-PARTY-LICENSES.html about.hbs' and commit the result."
+            exit 1
+          fi

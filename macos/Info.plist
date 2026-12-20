@@ -31,7 +31,7 @@
 	<key>NSSupportsAutomaticGraphicsSwitching</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>© DT Office</string>
+	<string>© 2026 DT Office. MIT License.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>DT Show dùng mạng Wi-Fi nội bộ để điện thoại điều khiển trình chiếu và để hiện màn sân khấu trên máy khác. Không có gì được gửi lên Internet.</string>
 	<key>CFBundleDocumentTypes</key>

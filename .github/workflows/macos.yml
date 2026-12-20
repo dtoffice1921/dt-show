@@ -1,0 +1,103 @@
+name: macOS
+
+# Builds the universal DT Show.app and DMG, runs the unit tests on macOS, checks the
+# size budget, plays video and audio through AVFoundation headless, and smoke-tests
+# the bundle (Finder-style document open, Dock-style quit). A pushed tag `v*`
+# also publishes the DMG as a GitHub release.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      # Only the release step on a tag writes; pull requests from forks always get a read-only token.
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch, 2026-07
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+
+      - name: Unit tests
+        run: cargo test --locked
+
+      - name: Build DT Show.app and DMG
+        run: macos/build-app.sh
+
+      - name: Size budget (DMG under 10 MiB)
+        run: macos/size-report.sh
+
+      - name: Media self-test (AVFoundation plays video and audio to the end)
+        run: |
+          "target/macos/DT Show.app/Contents/MacOS/dt-show" --self-test-media \
+            tests/fixtures/blue-2s.mp4 tests/fixtures/tone-1500ms.m4a
+
+      - name: Smoke test (open a .dtshow from Finder, then quit from the Dock)
+        run: |
+          APP="target/macos/DT Show.app"
+          FIXTURES="$PWD/tests/fixtures"
+          cat > "$RUNNER_TEMP/smoke.dtshow" <<JSON
+          {"version":1,"title":"Kiểm tra","items":[{"id":"00000000-0000-4000-8000-000000000001","title":"Xin chào","kind":{"type":"text","text":"Xin chào Mac","size":96,"color":[255,255,255],"background":[120,20,30]}},{"id":"00000000-0000-4000-8000-000000000002","title":"Phim","kind":{"type":"video","path":"$FIXTURES/blue-2s.mp4","fit":"Contain"}}]}
+          JSON
+          LOG="$RUNNER_TEMP/dt-show.log"
+          # LaunchServices delivers the file as an "open document" event, like a Finder double-click.
+          open -n --stderr "$LOG" -a "$PWD/$APP" "$RUNNER_TEMP/smoke.dtshow"
+          for i in $(seq 1 30); do grep -q "opened show" "$LOG" 2>/dev/null && break; sleep 1; done
+          screencapture -x "$RUNNER_TEMP/dt-show.png" || true
+          cat "$LOG"
+          grep -q "opened show .*smoke.dtshow" "$LOG"
+          pgrep -x dt-show
+          # "Quit" from the Dock goes through applicationShouldTerminate; with nothing unsaved it exits.
+          osascript -e 'tell application id "com.dtoffice.dtshow" to quit'
+          for i in $(seq 1 15); do pgrep -x dt-show >/dev/null || break; sleep 1; done
+          ! pgrep -x dt-show
+          # The license notices are in the bundle.
+          test -f "$APP/Contents/Resources/THIRD-PARTY-LICENSES.html"
+          test -f "$APP/Contents/Resources/LICENSE.txt"
+          test -f "$APP/Contents/Resources/Inter-OFL.txt"
+
+      - name: Upload DMG
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: DT-Show-macOS
+          path: target/macos/*.dmg
+          if-no-files-found: error
+
+      - name: Upload smoke-test screenshot
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: DT-Show-smoke-screenshot
+          path: ${{ runner.temp }}/dt-show.png
+          if-no-files-found: ignore
+
+      - name: Publish release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" target/macos/*.dmg \
+            --title "DT Show $GITHUB_REF_NAME" --generate-notes

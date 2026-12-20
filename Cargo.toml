@@ -3,8 +3,13 @@ name = "dt-show"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
-description = "DT Show: cross-platform event presentation — playlist, audience screen, phone remote and stage display"
+description = "DT Show: event presentation for the Mac. Playlist, audience screen, video and music, phone remote and stage display"
 license = "MIT"
+repository = "https://github.com/dtoffice1921/dt-show"
+homepage = "https://github.com/dtoffice1921/dt-show"
+readme = "README.md"
+keywords = ["presentation", "macos", "egui", "event", "slideshow"]
+categories = ["multimedia"]
 publish = false
 
 [dependencies]

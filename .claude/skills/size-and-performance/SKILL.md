@@ -5,7 +5,7 @@ description: Keep DT Show's Mac download under 10 MiB and its frame loop cheap. 
 
 # DT Show: size and performance
 
-The reference point is MShow, a comparable Mac app with a download under 10 MB.
+Comparable Mac presentation apps download in under 10 MB; DT Show should too.
 DT Show's DMG budget is **10 MiB**. `macos/size-report.sh` enforces it in CI and
 writes a size table to the job summary. Performance goal: 1080p60 video plus the
 operator UI on a base Apple Silicon or 2018 Intel Mac, and zero redraws when idle.
@@ -30,9 +30,9 @@ operator UI on a base Apple Silicon or 2018 Intel Mac, and zero redraws when idl
       - Video and audio: AVFoundation.
       - Text and fallback fonts: CoreText (via `system_fonts`).
       - Further candidates: ScreenCaptureKit (window capture), AVCaptureSession (camera).
-      Bind through the `objc2-*` crates with `default-features = false` and only the
-      header features you call. Unused features only cost compile time, but keep the
-      list honest.
+        Bind through the `objc2-*` crates with `default-features = false` and only the
+        header features you call. Unused features only cost compile time, but keep the
+        list honest.
    2. **Code we write**, when it is small (a few hundred lines).
    3. **A crate**: last resort on macOS. Put it under
       `[target.'cfg(not(target_os = "macos"))'.dependencies]` when only the Linux
@@ -45,15 +45,15 @@ operator UI on a base Apple Silicon or 2018 Intel Mac, and zero redraws when idl
 
 ### Things already decided (do not undo without measuring)
 
-| Choice | Saves | Note |
-| --- | --- | --- |
-| glow (OpenGL) renderer instead of wgpu | ~3 MB/arch | Switch back only if Apple removes OpenGL. |
-| No `default_fonts` | ~1.2 MB | System fallback covers emoji and symbols. |
-| Inter subset (`assets/fonts/subset.sh`) | 455 KB | Add ranges there if a glyph is missing. |
-| ImageIO / CoreGraphics / AVFoundation on macOS | ~3.5 MB/arch | `image` + `hayro` only on Linux. |
-| `env_logger` without default features | ~0.6 MB | Drops regex. |
-| `opt-level = "s"`, fat LTO, `codegen-units = 1`, `strip` | 20–30% | Hot crates keep `opt-level = 3`. |
-| LZMA DMG (`hdiutil -format ULMO`) | ~15% vs UDZO | Needs macOS 10.15+; the app targets 11. |
+| Choice                                                   | Saves        | Note                                      |
+| -------------------------------------------------------- | ------------ | ----------------------------------------- |
+| glow (OpenGL) renderer instead of wgpu                   | ~3 MB/arch   | Switch back only if Apple removes OpenGL. |
+| No `default_fonts`                                       | ~1.2 MB      | System fallback covers emoji and symbols. |
+| Inter subset (`assets/fonts/subset.sh`)                  | 455 KB       | Add ranges there if a glyph is missing.   |
+| ImageIO / CoreGraphics / AVFoundation on macOS           | ~3.5 MB/arch | `image` + `hayro` only on Linux.          |
+| `env_logger` without default features                    | ~0.6 MB      | Drops regex.                              |
+| `opt-level = "s"`, fat LTO, `codegen-units = 1`, `strip` | 20–30%       | Hot crates keep `opt-level = 3`.          |
+| LZMA DMG (`hdiutil -format ULMO`)                        | ~15% vs UDZO | Needs macOS 10.15+; the app targets 11.   |
 
 `panic = "abort"` would save more but is **not** used: a panic in a remote
 connection or worker thread should not take down a live show.
@@ -91,6 +91,7 @@ connection or worker thread should not take down a live show.
 
 - [ ] Ran `cargo bloat` (or read the CI size table) before and after.
 - [ ] New dependency is macOS-gated, Linux-gated, or justified in the commit message.
+- [ ] New dependency has a license from `about.toml`, and `THIRD-PARTY-LICENSES.html` was regenerated.
 - [ ] `cargo clippy --all-targets` is clean on Linux and on `--target aarch64-apple-darwin`.
 - [ ] The macOS workflow is green: size budget, `--self-test-media` and smoke test.
 - [ ] Idle CPU is still ~0% and video still plays at full frame rate.

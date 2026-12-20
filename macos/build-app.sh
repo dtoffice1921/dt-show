@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds "DT Show.app" (universal: Apple Silicon + Intel) and a DMG on macOS.
 #
-# Usage (from anywhere):  rust/dt-show/macos/build-app.sh
+# Usage (from anywhere):  macos/build-app.sh
 #
 # Environment:
 #   DT_SHOW_ARCHS           "aarch64 x86_64" (default) or just "aarch64" for a faster local build
@@ -47,6 +47,10 @@ sed -e "s/__VERSION__/$VERSION/g" -e "s/__BUILD__/$BUILD/g" -e "s/__BUNDLE_ID__/
   macos/Info.plist >"$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist"
 cp macos/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+# License notices travel with the binary (DT Show menu > Giấy phép mã nguồn mở…).
+cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
+cp THIRD-PARTY-LICENSES.html "$APP/Contents/Resources/"
+cp assets/fonts/OFL.txt "$APP/Contents/Resources/Inter-OFL.txt"
 printf 'APPL????' >"$APP/Contents/PkgInfo"
 
 echo "==> codesign ($IDENTITY)"

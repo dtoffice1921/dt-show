@@ -1,5 +1,37 @@
 # DT Show
 
+[![CI](https://github.com/dtoffice1921/dt-show/actions/workflows/ci.yml/badge.svg)](https://github.com/dtoffice1921/dt-show/actions/workflows/ci.yml)
+[![macOS](https://github.com/dtoffice1921/dt-show/actions/workflows/macos.yml/badge.svg)](https://github.com/dtoffice1921/dt-show/actions/workflows/macos.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+**Ứng dụng trình chiếu sự kiện cho Mac, viết bằng Rust.** Người điều khiển xếp ảnh,
+PDF, video, nhạc, chữ, đồng hồ đếm ngược… vào một danh sách phát; màn hình khán giả
+(máy chiếu, TV, LED) chỉ hiện đúng mục đang phát. Cửa sổ khác, thông báo và màn hình
+nền vẫn ở lại trên laptop của người điều khiển.
+
+- Danh sách phát kéo thả, chia mục theo màu, ghi chú cho từng mục.
+- Video và nhạc giải mã bằng phần cứng của macOS; nhạc nền tự giảm âm lượng khi phát video.
+- Điều khiển từ điện thoại qua mã QR (chỉ trong mạng nội bộ, có mã bảo vệ), không cần cài app.
+- Màn hình sân khấu cho diễn giả: giờ, thời gian còn lại, mục kế tiếp, ghi chú.
+- Bút vẽ, bút dạ quang, con trỏ laser; logo góc, tên diễn giả, dòng chữ chạy.
+- Gọn nhẹ: bản cài đặt DMG khoảng 6 MB, chạy được trên cả Apple Silicon và Intel
+  (macOS 11 trở lên).
+
+Giao diện tiếng Việt. Không gửi dữ liệu ra ngoài máy.
+
+## Tải về
+
+- **Bản phát hành:** trang [Releases](https://github.com/dtoffice1921/dt-show/releases)
+  (tệp `DT-Show-<phiên bản>.dmg`).
+- **Bản mới nhất từ mã nguồn:** mở lần chạy gần nhất của workflow
+  [DT Show (macOS)](https://github.com/dtoffice1921/dt-show/actions/workflows/macos.yml)
+  và tải artifact `DT-Show-macOS` (cần đăng nhập GitHub).
+
+Mở DMG, kéo **DT Show** vào **Applications**. Bản dựng chưa được Apple công chứng
+(notarize), nên lần mở đầu tiên: nhấp chuột phải vào ứng dụng → **Mở** (Open) → **Mở**.
+
+## About (English)
+
 An event presentation app for the Mac, written in Rust. The operator queues
 images, PDFs, video, music, text, countdowns and more in a playlist; the audience
 screen shows only the item that is live. Other windows, notifications and the
@@ -60,8 +92,9 @@ DT_SHOW_NOTARY_PROFILE=<notarytool keychain profile> \
 macos/build-app.sh
 ```
 
-The `DT Show (macOS)` GitHub Actions workflow builds the DMG on every change to the
-app (or on demand) and uploads it as the `DT-Show-macOS` artifact. It also:
+The `DT Show (macOS)` GitHub Actions workflow builds the DMG on every push to `main`
+(or on demand) and uploads it as the `DT-Show-macOS` artifact. Pushing a tag such as
+`v0.1.0` also publishes a GitHub Release with the DMG. The workflow also:
 
 - checks the size budget;
 - plays the test video and audio through AVFoundation (`--self-test-media`);
@@ -125,3 +158,25 @@ tests/fixtures  tiny media files for tests
 - Listing monitors by name in the audience-screen picker. egui does not expose the
   monitor list yet, so it picks by index.
 - Video and audio on Linux and Windows (development builds only show a notice).
+
+## License
+
+- DT Show's source code is released under the [MIT License](LICENSE),
+  © 2026 DT Office.
+- The bundled font is a subset of [Inter](https://github.com/rsms/inter) by The
+  Inter Project Authors, under the [SIL Open Font License 1.1](assets/fonts/OFL.txt).
+- The app uses open-source Rust crates under permissive licenses (MIT, Apache-2.0,
+  BSD, ISC, Zlib, Unicode-3.0). Their notices are collected in
+  [THIRD-PARTY-LICENSES.html](THIRD-PARTY-LICENSES.html), which ships inside the app
+  (menu **DT Show › Giấy phép mã nguồn mở…**). After changing dependencies,
+  regenerate it with [cargo-about](https://github.com/EmbarkStudios/cargo-about):
+
+  ```sh
+  cargo install cargo-about --version 0.9.3 --locked --features cli
+  cargo about generate -o THIRD-PARTY-LICENSES.html about.hbs
+  ```
+
+- macOS frameworks (AVFoundation, ImageIO, CoreGraphics…) are part of the operating
+  system and are not redistributed.
+
+Contributions are accepted under the same MIT License.

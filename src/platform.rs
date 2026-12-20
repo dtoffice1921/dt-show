@@ -280,6 +280,26 @@ mod mac {
     const ID_PREV: &str = "show.prev";
     const ID_REMOTE: &str = "show.remote";
     const ID_STAGE: &str = "show.stage";
+    const ID_LICENSES: &str = "app.licenses";
+
+    /// Opens the license notices bundled in `Contents/Resources` (see build-app.sh).
+    fn open_licenses() {
+        let file = std::env::current_exe().ok().and_then(|exe| {
+            let f = exe
+                .parent()?
+                .parent()?
+                .join("Resources/THIRD-PARTY-LICENSES.html");
+            f.is_file().then_some(f)
+        });
+        match file {
+            Some(f) => {
+                if let Err(e) = std::process::Command::new("/usr/bin/open").arg(f).spawn() {
+                    log::warn!("could not open the license notices: {e}");
+                }
+            }
+            None => log::warn!("THIRD-PARTY-LICENSES.html is not in the app bundle"),
+        }
+    }
 
     pub struct MacMenu {
         _menu: Menu,
@@ -306,6 +326,8 @@ mod mac {
                     comments: Some(
                         "Trình chiếu sự kiện: khán giả chỉ thấy đúng thứ bạn chọn.".into(),
                     ),
+                    copyright: Some("© 2026 DT Office · Giấy phép MIT".into()),
+                    website: Some("https://github.com/dtoffice1921/dt-show".into()),
                     ..Default::default()
                 }),
             );
@@ -314,6 +336,7 @@ mod mac {
                 true,
                 &[
                     &about,
+                    &MenuItem::with_id(ID_LICENSES, "Giấy phép mã nguồn mở…", true, None),
                     &PredefinedMenuItem::separator(),
                     &PredefinedMenuItem::services(Some("Dịch vụ")),
                     &PredefinedMenuItem::separator(),
@@ -410,6 +433,7 @@ mod mac {
                     ID_PREV => MenuAction::Prev,
                     ID_REMOTE => MenuAction::Remote,
                     ID_STAGE => MenuAction::Stage,
+                    ID_LICENSES => return open_licenses(),
                     _ => return,
                 };
                 let _ = tx.send(action);
