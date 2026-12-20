@@ -213,8 +213,10 @@ unsafe fn bgra_to_image(buffer: &CVPixelBuffer) -> Option<ColorImage> {
             for row in data.chunks_exact(stride) {
                 pixels.extend(
                     row[..w * 4]
-                        .chunks_exact(4)
-                        .map(|p| Color32::from_rgb(p[2], p[1], p[0])),
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|&[b, g, r, _]| Color32::from_rgb(r, g, b)),
                 );
             }
             ColorImage::new([w, h], pixels)
