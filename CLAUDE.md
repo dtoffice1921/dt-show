@@ -43,6 +43,8 @@ Read `HANDOFF.md` for the current state and open work.
     engine.** `convert.rs` drives Keynote/Pages/Numbers (AppleScript through
     `osascript`) or LibreOffice (`soffice --headless`), off the UI thread, and caches
     the PDF by path, size and mtime. Everything after conversion is the PDF path.
+    Decks that must keep animations play in PowerPoint/Keynote, driven by
+    AppleScript (`slideshow.rs`); never parse or render PPTX in DT Show.
 
 ## Layout
 
@@ -54,6 +56,7 @@ src/
   render.rs      paints a 1920×1080 reference frame; shared by audience screen and previews
   media.rs       still-media cache (worker + conversion threads, textures, LRU); owns `Playback`
   convert.rs     Office/iWork documents → PDF (Keynote/Pages/Numbers, LibreOffice), cache
+  slideshow.rs   PowerPoint/Keynote plays a deck; worker thread of AppleScripts + poll
   codec/         image / PDF / poster decoding
     apple.rs       ImageIO, CoreGraphics PDF, AVAssetImageGenerator (macOS)
     portable.rs    `image` + `hayro` crates (Linux/Windows dev builds only)

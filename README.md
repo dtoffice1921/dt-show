@@ -89,7 +89,26 @@ the Mac to export a PDF, once, and caches it in `~/Library/Caches/DT Show/docume
 2. **LibreOffice** (free) if the iWork app is missing or cannot open the file, which is
    usually the case for OpenDocument (`.odp` `.odt` `.ods`).
 
-Animations and embedded videos inside a deck are not kept: each slide becomes one still page.
+**Slide decks keep their animations and videos**: with "Chiếu bằng PowerPoint/Keynote" on (the
+default for `.pptx` `.ppt` `.key` when PowerPoint or Keynote is installed), DT Show has the app play
+the deck itself when it goes live:
+
+- The app shows the deck full screen with every animation, transition, video and sound. DT Show's
+  audience window steps aside and comes back on top for black-out (`B`).
+- Next and Previous in DT Show, a clicker and the phone remote drive the app. The live preview, the
+  phone and the stage display follow the slide shown.
+- After the last slide the playlist moves on by itself. If the app stops early (`Esc` in the app),
+  DT Show shows the still slide instead.
+- PowerPoint is used for PowerPoint files when installed, otherwise Keynote. The first time, macOS
+  asks whether DT Show may control it (choose **OK**), and PowerPoint may ask to grant access to
+  the folder.
+- Which screen the app presents on and whether it opens its presenter view on the Mac are the app's
+  own settings (PowerPoint: Slide Show › Presenter View; Keynote: Play › Swap Displays). Click DT
+  Show in the Dock to return to the playlist.
+
+Turn the option off for a still-image show with DT Show's logo, lower third and ticker on top.
+Text documents and spreadsheets are always shown as pages.
+
 MKV, AVI, WebM and WMV videos are not supported by macOS; convert them to MP4 (for example with
 HandBrake).
 
@@ -179,6 +198,7 @@ src/
   render.rs     paints a 1920×1080 reference frame; shared by the audience screen and previews
   media.rs      still-media cache: worker-thread decoding, document conversion, GPU textures
   convert.rs    Office/iWork documents to PDF via Keynote/Pages/Numbers or LibreOffice
+  slideshow.rs  has PowerPoint or Keynote play a deck (AppleScript), follows its slide
   codec/        images, PDF pages, video posters: macOS frameworks, or image + hayro elsewhere
   playback/     video and audio: AVFoundation player, live-item and background-music slots
   remote.rs     axum HTTP + WebSocket server for the phone remote and stage display

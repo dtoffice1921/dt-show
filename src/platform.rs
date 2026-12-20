@@ -163,6 +163,12 @@ pub fn cover_display(id: u32) -> bool {
     }
 }
 
+/// Brings DT Show to the front, e.g. when PowerPoint's slide show has ended.
+pub fn activate_app() {
+    #[cfg(target_os = "macos")]
+    mac::activate_app();
+}
+
 /// Gives the menu bar and Dock back after `cover_display` on the main screen.
 pub fn uncover() {
     #[cfg(target_os = "macos")]
@@ -465,6 +471,13 @@ mod mac {
             app.setPresentationOptions(options);
         }
         true
+    }
+
+    pub fn activate_app() {
+        if let Some(mtm) = MainThreadMarker::new() {
+            #[allow(deprecated)] // `activate` needs macOS 14; this works on 11 and later.
+            NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+        }
     }
 
     pub fn uncover() {

@@ -11,13 +11,14 @@ use egui::{
 use crate::live::{Live, MAX_ZOOM, Stroke, Tool, format_duration, format_remaining};
 use crate::media::{Media, MediaKey};
 use crate::model::{
-    AUDIO_EXTENSIONS, Corner, Cursor, FILE_EXTENSION, Fit, Item, ItemKind, ItemMusic, PageView,
-    Show, TransitionKind, UNSUPPORTED_MEDIA, extension_of, file_dialog_filters, first_presentable,
-    next_cursor, prev_cursor, rotated_size,
+    AUDIO_EXTENSIONS, Corner, Cursor, DocKind, FILE_EXTENSION, Fit, Item, ItemKind, ItemMusic,
+    PageView, Show, TransitionKind, UNSUPPORTED_MEDIA, document_kind, extension_of,
+    file_dialog_filters, first_presentable, next_cursor, prev_cursor, rotated_size,
 };
 use crate::platform::{self, MenuAction, NativeMenu, SHORTCUT};
 use crate::remote::{ItemInfo, ListEntry, RemoteCmd, RemoteServer, Snapshot};
 use crate::render::{self, Audience, fit_canvas, paint_item, paint_program, preview_frame};
+use crate::slideshow::{self, Phase, Slideshow};
 
 const LIVE_RED: Color32 = Color32::from_rgb(232, 60, 50);
 const NEXT_GREEN: Color32 = Color32::from_rgb(60, 190, 110);
@@ -63,6 +64,12 @@ enum StartFrom {
     Item(usize),
 }
 
+/// A deck PowerPoint or Keynote is playing for the live item.
+struct InApp {
+    item: uuid::Uuid,
+    app: slideshow::App,
+}
+
 pub struct DtShowApp {
     show: Show,
     file: Option<PathBuf>,
@@ -71,6 +78,11 @@ pub struct DtShowApp {
     media: Media,
     remote: RemoteServer,
     selected: Option<usize>,
+    slideshow: Slideshow,
+    in_app: Option<InApp>,
+    /// The live item whose app show ended or failed: it stays a still PDF until
+    /// it is taken again.
+    in_app_off: Option<uuid::Uuid>,
     /// Where the audience window goes; chosen each time a show starts.
     output: Output,
     /// The "Chiếu ra đâu?" chooser is open; starts this when a choice is made.
@@ -121,6 +133,9 @@ impl DtShowApp {
             media: Media::new(ctx),
             remote: RemoteServer::new(ctx),
             selected: None,
+            slideshow: Slideshow::new(ctx),
+            in_app: None,
+            in_app_off: None,
             output: Output::Window,
             choosing_output: None,
             output_chosen: false,
@@ -280,6 +295,7 @@ impl DtShowApp {
                 path,
                 view,
                 rotation,
+                ..
             } => self
                 .media
                 .page_cuts(path, *view, *rotation)
@@ -294,6 +310,7 @@ impl DtShowApp {
             path,
             view,
             rotation,
+            ..
         } = &item.kind
         else {
             return None;
@@ -353,6 +370,15 @@ impl DtShowApp {
 
     fn apply(&mut self, action: Action) {
         match action {
+            Action::Next if self.app_drives_steps() => self.slideshow.next(),
+            Action::Prev if self.app_drives_steps() => {
+                if self.live.current.is_some_and(|c| c.step == 0) {
+                    // Slide 1: back to the previous playlist item.
+                    self.step(false);
+                } else {
+                    self.slideshow.prev();
+                }
+            }
             Action::Next => self.step(true),
             Action::Prev => self.step(false),
             Action::ToggleBlack => {
@@ -447,6 +473,116 @@ impl DtShowApp {
             self.live.go_to(&self.show.items, Some(t));
             self.selected = Some(t.index);
         }
+    }
+
+    /// The live deck PowerPoint or Keynote should play: item id, file and app.
+    fn deck_for_app(&self) -> Option<(uuid::Uuid, PathBuf, slideshow::App)> {
+        if !self.live.presenting {
+            return None;
+        }
+        let item = self.show.items.get(self.live.current?.index)?;
+        let ItemKind::Pdf {
+            path,
+            play_in_app: true,
+            ..
+        } = &item.kind
+        else {
+            return None;
+        };
+        if self.in_app_off == Some(item.id) {
+            return None;
+        }
+        Some((item.id, path.clone(), slideshow::app_for(path)?))
+    }
+
+    /// Next and Previous go to the app while it plays (or is opening) the deck.
+    fn app_drives_steps(&self) -> bool {
+        self.in_app.is_some()
+            && matches!(
+                self.slideshow.state().phase,
+                Phase::Starting | Phase::Playing
+            )
+    }
+
+    /// Starts and stops the app's show as items go live, follows its slide, and
+    /// moves on when it ends.
+    fn sync_slideshow(&mut self) {
+        let live_id = self
+            .live
+            .current
+            .and_then(|c| self.show.items.get(c.index))
+            .map(|i| i.id);
+        if self.in_app_off.is_some() && self.in_app_off != live_id {
+            self.in_app_off = None;
+        }
+        let want = self.deck_for_app();
+        if want.as_ref().map(|w| w.0) != self.in_app.as_ref().map(|d| d.item) {
+            if self.in_app.take().is_some() {
+                self.slideshow.stop();
+                platform::activate_app();
+            }
+            if let Some((item, path, app)) = want {
+                let slide = self.live.current.map_or(1, |c| c.step + 1);
+                self.slideshow.start(path, app, slide);
+                self.in_app = Some(InApp { item, app });
+            }
+        }
+        let Some(deck) = &self.in_app else { return };
+        let (item, app) = (deck.item, deck.app);
+        let state = self.slideshow.state();
+        let pages = self
+            .live
+            .current
+            .and_then(|c| self.show.items.get(c.index))
+            .and_then(|i| (self.pages())(i));
+        match state.phase {
+            Phase::Playing => {
+                if let (Some(n), Some(cur)) = (state.slide, self.live.current.as_mut()) {
+                    let step = n
+                        .saturating_sub(1)
+                        .min(pages.unwrap_or(n).saturating_sub(1));
+                    cur.step = step;
+                }
+            }
+            Phase::Ended => {
+                self.in_app = None;
+                self.in_app_off = Some(item);
+                platform::activate_app();
+                let at_end = match (state.slide, pages) {
+                    (Some(n), Some(p)) => n >= p,
+                    _ => false,
+                };
+                if at_end {
+                    if let Some(cur) = self.live.current.as_mut() {
+                        cur.step = pages.unwrap_or(1).saturating_sub(1);
+                    }
+                    self.step(true);
+                } else {
+                    self.notify(format!(
+                        "{} đã dừng trình chiếu: DT Show chiếu ảnh tĩnh của slide. Bấm Kế để tiếp tục.",
+                        app.name()
+                    ));
+                }
+            }
+            Phase::Failed(e) => {
+                self.in_app = None;
+                self.in_app_off = Some(item);
+                platform::activate_app();
+                self.notify(format!(
+                    "Không chiếu được bằng {}: {e} Đang chiếu ảnh tĩnh.",
+                    app.name()
+                ));
+            }
+            Phase::Starting | Phase::Idle => {}
+        }
+    }
+
+    /// The app's own slide show is on the audience screen, so DT Show's audience
+    /// window steps aside (it comes back on top for black-out).
+    fn app_on_screen(&self) -> bool {
+        self.in_app.is_some()
+            && !self.live.blackout
+            && self.slideshow.state().phase == Phase::Playing
     }
 
     /// From the operator UI: while showing, goes live at once; before the show,
@@ -1021,11 +1157,12 @@ impl eframe::App for DtShowApp {
         self.live_canvas = None;
         egui::CentralPanel::default().show(ui, |ui| self.center(ui));
 
-        if self.live.presenting {
+        self.sync_slideshow();
+        if self.live.presenting && !self.app_on_screen() {
             actions.extend(self.audience_window(&ctx));
-            if self.remote.wants_preview() {
-                self.capture_preview(&ctx);
-            }
+        }
+        if self.live.presenting && self.remote.wants_preview() {
+            self.capture_preview(&ctx);
         }
         if self.stage_window {
             self.stage_viewport(&ctx);
@@ -1475,8 +1612,38 @@ impl DtShowApp {
                     path,
                     view,
                     rotation,
+                    play_in_app,
                 } => {
                     path_row(ui, path, &mut reload);
+                    if document_kind(&extension_of(path)) == Some(DocKind::Slides) {
+                        let player = slideshow::app_for(path);
+                        ui.add_enabled(
+                            player.is_some(),
+                            egui::Checkbox::new(
+                                play_in_app,
+                                "Chiếu bằng PowerPoint/Keynote (giữ hiệu ứng, video)",
+                            ),
+                        );
+                        let hint = match player {
+                            Some(app) if *play_in_app => format!(
+                                "{} chiếu slide trên màn khán giả. Kế/Trước, bút trình chiếu và \
+                                 điện thoại vẫn điều khiển; hết slide cuối tự sang mục sau. \
+                                 Logo, chữ chạy của DT Show không hiện trên các slide này.",
+                                app.name()
+                            ),
+                            Some(_) => "DT Show chiếu ảnh tĩnh của từng slide, có logo và \
+                                        chữ chạy, không có hiệu ứng hay video."
+                                .into(),
+                            None => "Cài PowerPoint hoặc Keynote (miễn phí) để chiếu có hiệu ứng \
+                                     và video; hiện chiếu ảnh tĩnh."
+                                .into(),
+                        };
+                        ui.label(
+                            RichText::new(hint)
+                                .size(12.0)
+                                .color(Color32::from_gray(165)),
+                        );
+                    }
                     let error = self
                         .media
                         .error(&MediaKey::pdf_page(path, 0, false))
@@ -1923,6 +2090,31 @@ impl DtShowApp {
                 FontId::proportional(16.0),
                 Color32::from_gray(170),
             );
+        }
+        if let Some(deck) = &self.in_app {
+            let state = self.slideshow.state();
+            let pages = self
+                .live
+                .current
+                .and_then(|c| self.show.items.get(c.index))
+                .and_then(|i| (self.pages())(i));
+            let msg = match (&state.phase, state.slide) {
+                (Phase::Playing, Some(n)) => match pages {
+                    Some(p) => format!("▶ {} đang chiếu · slide {n}/{p}", deck.app.name()),
+                    None => format!("▶ {} đang chiếu · slide {n}", deck.app.name()),
+                },
+                _ => format!("Đang mở {}…", deck.app.name()),
+            };
+            let galley =
+                ui.painter()
+                    .layout_no_wrap(msg, FontId::proportional(14.0), Color32::WHITE);
+            let at = live_canvas.left_top() + vec2(8.0, 8.0);
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(at, galley.size()).expand(5.0),
+                4.0,
+                Color32::from_black_alpha(190),
+            );
+            ui.painter().galley(at, galley, Color32::WHITE);
         }
         self.draw_interaction(ui, &resp, live_canvas);
 

@@ -134,6 +134,7 @@ fn paint_transition(
             path,
             view,
             rotation,
+            ..
         } = &item.kind
         && let Some(cuts) = media.page_cuts(path, *view, *rotation)
         && let (Some(a), Some(b)) = (cuts.get(from.step), cuts.get(to.step))
@@ -270,6 +271,7 @@ pub fn paint_item(
             path,
             view,
             rotation,
+            ..
         } => {
             painter.rect_filled(rect, 0.0, a(Color32::BLACK));
             let cuts = media.page_cuts(path, *view, *rotation);

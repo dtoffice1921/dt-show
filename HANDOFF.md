@@ -60,7 +60,18 @@ full screen by monitor index.
   exports into the iWork app's sandbox `tmp` folder and the file is then moved into
   `~/Library/Caches/DT Show/documents` (`DT_SHOW_CACHE_DIR` overrides it). Error
   -1743 means the user refused the Automation prompt (`NSAppleEventsUsageDescription`
-  in `Info.plist`). Timeout 300 s. Slide animations and embedded media are lost.
+  in `Info.plist`). Timeout 300 s. The PDF has no animations or media; decks keep
+  them by playing in the app (below).
+- **Decks in PowerPoint/Keynote** (`slideshow.rs`, `App::sync_slideshow`): a live
+  `Pdf` item with `play_in_app` (default on) whose file `slideshow::app_for` maps to
+  an installed app is played by that app. A worker thread runs AppleScripts through
+  `osascript`: start at a slide, next, previous, stop, and a poll every 350 ms
+  (`playing N` / `stopped` / `done`). The poll sets the live step, so previews, the
+  phone and the stage display follow. The audience window is not drawn while the app
+  plays (`App::app_on_screen`) and comes back for black-out. At the last slide an end
+  moves the playlist on; an early end or a failure leaves the still PDF and a toast,
+  and `in_app_off` keeps the item from restarting until it is taken again.
+  `DT_SHOW_FAKE_SLIDESHOW=<slides>` fakes the app on Linux.
 - **Page views** (`model::page_cuts`): `Page`, `Halves`, `Width`. Width cuts a page into
   evenly spaced, overlapping 16:9 bands; each band is one Next step. Rotation is
   applied to the page size first, so a rotated landscape page gets fewer bands.
@@ -107,7 +118,7 @@ there.
 
 | Check                                                                                     | Where                   | Result                                                       |
 | ----------------------------------------------------------------------------------------- | ----------------------- | ------------------------------------------------------------ |
-| 34 unit tests (model, live, render, codec, convert with LibreOffice, playback, remote)    | Linux                   | Pass                                                         |
+| 38 unit tests (model, live, render, codec, convert, slideshow, playback, remote)          | Linux                   | Pass                                                         |
 | Unit tests incl. ImageIO, CoreGraphics PDF and AVFoundation probe                         | macOS CI                | Pass                                                         |
 | `cargo clippy --all-targets`, Linux and `aarch64-apple-darwin`                            | Linux                   | 0 warnings                                                   |
 | Playback UI (transport bar, K, auto-advance, music badge, time left) with the fake player | Linux, Xvfb screenshots | Looks right                                                  |
@@ -126,6 +137,10 @@ there.
 - conversion through Keynote, Pages and Numbers (the AppleScript, the Automation
   prompt, the sandbox export folder);
 - trackpad pinch and two-finger scroll in the live preview and audience window;
+- PowerPoint and Keynote driven by the scripts in `slideshow.rs` (start at a slide,
+  next/previous, the poll's slide number and end detection, PowerPoint's folder
+  access prompt), which screen each app presents on, and whether DT Show's
+  audience window covers the app's show for black-out;
 - the audience window covering a second display and the Mac's own screen
   (`platform::cover_display`): level above the menu bar, menu bar and Dock hidden on
   the main screen, Dock click bringing the operator window back.

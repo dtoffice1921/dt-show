@@ -17,6 +17,7 @@ mod playback;
 mod remote;
 mod render;
 mod selftest;
+mod slideshow;
 
 use std::path::PathBuf;
 

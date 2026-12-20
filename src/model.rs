@@ -302,6 +302,11 @@ pub enum ItemKind {
         /// Extra clockwise rotation in degrees: 0, 90, 180 or 270.
         #[serde(default)]
         rotation: u16,
+        /// A slide deck plays in PowerPoint or Keynote, with its animations and
+        /// videos, when the Mac has one (`slideshow.rs`); the PDF is then only for
+        /// previews. Ignored for other documents.
+        #[serde(default = "yes")]
+        play_in_app: bool,
     },
     Text {
         text: String,
@@ -408,6 +413,7 @@ impl ItemKind {
             path,
             view,
             rotation: 0,
+            play_in_app: true,
         }
     }
 
@@ -1024,6 +1030,7 @@ mod tests {
                 path: "a.pdf".into(),
                 view: PageView::Page,
                 rotation: 0,
+                play_in_app: true,
             }
         );
         let mut item = Item::new("Ảnh", ItemKind::default_text());
