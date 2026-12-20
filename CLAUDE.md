@@ -162,6 +162,11 @@ test. Edit web pages with prettier formatting (`npx prettier --write src/web/*.h
 - Never read another app's sandbox container (`~/Library/Containers/<other app>`):
   macOS protects it and the read fails with EPERM. Have the app write where DT
   Show can read (`convert::mac_export`).
+- DT Office's control socket is a contract with another repo too (DT Office's
+  `packages/cli/src/control-protocol.ts`, `apps/shell/src/main/control-*.ts`,
+  `apps/slides/src/main/remote-show.ts`): change `present`/`show` on both sides
+  together and bump its `CONTROL_PROTOCOL`; `dtoffice::SHOW_PROTOCOL` is the oldest
+  DT Office that DT Show can drive. Only `present` may launch DT Office.
 - DT Office's `genoffice` CLI is a contract with another repo (DT Office's
   `packages/cli`: `convert` routes, `--json` envelope, exit codes). Check its
   `NODE_ROUTES`/`APP_ROUTES` there before adding a format to `dtoffice::steps`;

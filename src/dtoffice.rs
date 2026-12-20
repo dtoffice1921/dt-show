@@ -10,14 +10,20 @@
 //!
 //! The JSON contract (`--json`: `{status, message, suggestion?}` on stdout, exit
 //! code non-zero on failure) is DT Office's `packages/cli/src/result.ts`.
+//!
+//! DT Office also plays decks for DT Show (`ShowLink`): its shell listens on a local
+//! unix socket published with a per-run token in `control.json` (DT Office's
+//! `packages/cli/src/control-protocol.ts`, protocol 2). One JSON line per
+//! connection: `present` opens the deck in a show window at DT Show's placement,
+//! `show` steps it (`next`, `prev`, `goto`, `black`, `unblack`, `stop`, `state`).
+//! The show window opens without taking the front, so DT Show keeps the keys.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
-#[cfg(target_os = "macos")]
 pub const BUNDLE_ID: &str = "com.genoffice.app";
 /// Bundle names on disk: the current one, then the suite's earlier name.
-#[cfg(target_os = "macos")]
 pub const NAMES: [&str; 2] = ["DT Office", "GenOffice"];
 
 /// The formats DT Office converts, each with the steps to PDF.
@@ -121,6 +127,277 @@ pub fn json_error(stdout: &str) -> Option<String> {
     })
 }
 
+/// The control protocol that has `present` and `show`.
+const SHOW_PROTOCOL: u64 = 2;
+/// How long DT Office may take to open a deck and show its first slide.
+const PRESENT_TIMEOUT: Duration = Duration::from_secs(60);
+const STEP_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a DT Office launched by DT Show may take to start listening.
+const LAUNCH_TIMEOUT: Duration = Duration::from_secs(40);
+
+/// `DT_SHOW_DTOFFICE_CONTROL=<control.json>`: drive a DT Office that is already
+/// running (a development build), on any platform, without launching one.
+fn dev_control() -> Option<PathBuf> {
+    std::env::var_os("DT_SHOW_DTOFFICE_CONTROL").map(PathBuf::from)
+}
+
+/// The first DT Office command line with control protocol 2 (`present`, `show`).
+const PRESENT_CLI: (u64, u64, u64) = (0, 11, 0);
+
+/// Whether DT Office can play decks here: an installed DT Office new enough to
+/// take `present` (its bundled CLI's version), or a development build named by
+/// `DT_SHOW_DTOFFICE_CONTROL`. An older DT Office leaves decks to PowerPoint and
+/// Keynote instead of failing on every start.
+pub fn can_present() -> bool {
+    if dev_control().is_some() {
+        return true;
+    }
+    // asked every frame by the inspector: look at the disk every few seconds
+    static SEEN: std::sync::Mutex<Option<(Instant, bool)>> = std::sync::Mutex::new(None);
+    let Ok(mut seen) = SEEN.lock() else {
+        return false;
+    };
+    if let Some((at, ok)) = *seen
+        && at.elapsed() < Duration::from_secs(5)
+    {
+        return ok;
+    }
+    let ok = app().is_some_and(|a| presents(&a));
+    *seen = Some((Instant::now(), ok));
+    ok
+}
+
+fn presents(app: &Path) -> bool {
+    let manifest = app.join("Contents/Resources/cli/package.json");
+    let version = std::fs::read_to_string(&manifest)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("version")?.as_str().map(str::to_owned));
+    cli_presents(version.as_deref())
+}
+
+fn cli_presents(version: Option<&str>) -> bool {
+    version
+        .and_then(crate::update::parse_version)
+        .is_some_and(|v| v >= PRESENT_CLI)
+}
+
+/// Where DT Office publishes `control.json`: its Electron userData folder
+/// ("GenOffice"; "-Dev" / " Dev" for development builds), where DT Office's own
+/// CLI looks for it too (`packages/cli/src/gui.ts`).
+fn control_files() -> Vec<PathBuf> {
+    if let Some(file) = dev_control() {
+        return vec![file];
+    }
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return Vec::new();
+    };
+    let base = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".config"))
+    };
+    ["GenOffice", "GenOffice-Dev", "GenOffice Dev"]
+        .iter()
+        .map(|d| base.join(d).join("control.json"))
+        .collect()
+}
+
+#[derive(serde::Deserialize)]
+struct Endpoint {
+    #[serde(default)]
+    protocol: u64,
+    endpoint: String,
+    token: String,
+}
+
+/// The first published endpoint that accepts a connection (a crashed DT Office
+/// leaves its file behind; nothing listens there).
+#[cfg(unix)]
+fn reachable() -> Option<(Endpoint, std::os::unix::net::UnixStream)> {
+    control_files().into_iter().find_map(|file| {
+        let text = std::fs::read_to_string(file).ok()?;
+        let ep: Endpoint = serde_json::from_str(&text).ok()?;
+        let stream = std::os::unix::net::UnixStream::connect(&ep.endpoint).ok()?;
+        Some((ep, stream))
+    })
+}
+
+/// One request on a fresh connection. `start`: launch DT Office first if it is
+/// not running (`present` only: a step or a poll never brings it back after the
+/// user quit it). `Ok` holds the reply's `result`.
+#[cfg(unix)]
+fn request(
+    req: serde_json::Value,
+    timeout: Duration,
+    start: bool,
+) -> Result<serde_json::Value, String> {
+    use std::io::{Read, Write};
+    let (ep, mut stream) = match reachable() {
+        Some(found) => found,
+        None if !start => return Ok(serde_json::json!({ "active": false })),
+        None => {
+            launch()?;
+            let until = Instant::now() + LAUNCH_TIMEOUT;
+            loop {
+                if let Some(found) = reachable() {
+                    break found;
+                }
+                if Instant::now() > until {
+                    return Err("DT Office không mở được kênh điều khiển".into());
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+    };
+    if ep.protocol < SHOW_PROTOCOL {
+        return Err("bản DT Office này chưa chiếu được cho DT Show: hãy cập nhật DT Office".into());
+    }
+    stream.set_read_timeout(Some(timeout)).ok();
+    stream.set_write_timeout(Some(STEP_TIMEOUT)).ok();
+    let line = serde_json::json!({ "token": ep.token, "request": req }).to_string() + "\n";
+    stream
+        .write_all(line.as_bytes())
+        .map_err(|e| format!("không gửi được lệnh cho DT Office: {e}"))?;
+    let mut reply = String::new();
+    stream
+        .read_to_string(&mut reply)
+        .map_err(|e| format!("DT Office không trả lời: {e}"))?;
+    parse_reply(&reply)
+}
+
+#[cfg(not(unix))]
+fn request(
+    _req: serde_json::Value,
+    _timeout: Duration,
+    _start: bool,
+) -> Result<serde_json::Value, String> {
+    Err("DT Office chỉ điều khiển được trên macOS".into())
+}
+
+fn parse_reply(reply: &str) -> Result<serde_json::Value, String> {
+    if reply.trim().is_empty() {
+        // DT Office closes the connection on a command it does not know
+        return Err("DT Office không nhận lệnh: hãy cập nhật DT Office".into());
+    }
+    let v: serde_json::Value =
+        serde_json::from_str(reply.trim()).map_err(|_| "DT Office trả lời lạ".to_string())?;
+    if v.get("ok").and_then(|o| o.as_bool()) == Some(true) {
+        return Ok(v.get("result").cloned().unwrap_or_default());
+    }
+    let message = v
+        .pointer("/error/message")
+        .and_then(|m| m.as_str())
+        .unwrap_or("lỗi không rõ");
+    Err(format!("DT Office: {message}"))
+}
+
+/// Starts DT Office in the background (`open -g`: it does not take the front).
+fn launch() -> Result<(), String> {
+    if dev_control().is_some() {
+        return Err("DT Office (bản phát triển) chưa chạy".into());
+    }
+    let app = app().ok_or_else(|| "Máy chưa cài DT Office".to_string())?;
+    log::info!("mở DT Office để chiếu: {}", app.display());
+    let status = Command::new("/usr/bin/open")
+        .arg("-g")
+        .arg("-a")
+        .arg(&app)
+        .status()
+        .map_err(|e| format!("không mở được DT Office: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("không mở được DT Office".into())
+    }
+}
+
+/// A `show` state as a line of DT Show's poll: `playing <1-based slide>`, `done`
+/// on DT Office's end screen, `stopped` when no show runs.
+fn poll_line(state: &serde_json::Value) -> String {
+    if state.get("active").and_then(|a| a.as_bool()) != Some(true) {
+        return "stopped".into();
+    }
+    if state.get("ended").and_then(|e| e.as_bool()) == Some(true) {
+        return "done".into();
+    }
+    let slide = state.get("slide").and_then(|s| s.as_u64()).unwrap_or(0);
+    format!("playing {}", slide + 1)
+}
+
+/// What `slideshow.rs` asks of DT Office: the counterparts of its AppleScripts.
+pub enum Step<'a> {
+    /// Remember the deck; DT Office opens it with `present`.
+    Open(&'a str),
+    /// Play from a 1-based slide over x, y, width, height: a window there when
+    /// `window`, else full screen on the display holding it.
+    Run {
+        slide: usize,
+        rect: [f32; 4],
+        window: bool,
+    },
+    Next,
+    Prev,
+    Stop,
+    Poll,
+}
+
+/// Plays decks in DT Office for `slideshow.rs`.
+#[derive(Default)]
+pub struct ShowLink {
+    /// The deck being played, sent with every step.
+    path: Option<String>,
+}
+
+impl ShowLink {
+    pub fn run(&mut self, step: Step) -> Result<String, String> {
+        let show = |path: &str, action: &str| serde_json::json!({ "cmd": "show", "path": path, "action": action });
+        match step {
+            Step::Open(path) => {
+                self.path = Some(path.to_string());
+                // name, opened, launched: DT Office keeps its tab, nothing to close
+                Ok(format!("{path}\nfalse\nfalse"))
+            }
+            Step::Run {
+                slide,
+                rect: [x, y, width, height],
+                window,
+            } => {
+                let path = self.path.clone().ok_or("chưa mở bài")?;
+                let req = serde_json::json!({
+                    "cmd": "present",
+                    "path": path,
+                    "slide": slide.saturating_sub(1),
+                    "placement": {
+                        "mode": if window { "window" } else { "screen" },
+                        "x": x, "y": y, "width": width, "height": height,
+                    },
+                });
+                request(req, PRESENT_TIMEOUT, true).map(|_| String::new())
+            }
+            Step::Next | Step::Prev | Step::Stop => {
+                let Some(path) = self.path.as_deref() else {
+                    return Ok(String::new());
+                };
+                let action = match step {
+                    Step::Next => "next",
+                    Step::Prev => "prev",
+                    _ => "stop",
+                };
+                request(show(path, action), STEP_TIMEOUT, false).map(|_| String::new())
+            }
+            Step::Poll => {
+                let Some(path) = self.path.as_deref() else {
+                    return Ok("stopped".into());
+                };
+                request(show(path, "state"), STEP_TIMEOUT, false).map(|s| poll_line(&s))
+            }
+        }
+    }
+}
+
 /// Opens `path` in DT Office for editing (macOS).
 pub fn open_for_editing(path: &Path) -> Result<(), String> {
     let app = app().ok_or_else(|| "Máy chưa cài DT Office".to_string())?;
@@ -145,6 +422,36 @@ mod tests {
         assert_eq!(steps("ods"), Some(&["xlsx", "pdf"][..]));
         assert_eq!(steps("key"), None);
         assert_eq!(steps("txt"), None);
+    }
+
+    #[test]
+    fn only_a_new_enough_dt_office_plays_decks() {
+        assert!(cli_presents(Some("0.11.0")));
+        assert!(cli_presents(Some("1.2.3")));
+        assert!(!cli_presents(Some("0.10.0")));
+        assert!(!cli_presents(None));
+    }
+
+    #[test]
+    fn show_replies_become_poll_lines() {
+        let ok = |r: &str| parse_reply(r).map(|s| poll_line(&s));
+        assert_eq!(
+            ok(r#"{"ok":true,"result":{"active":true,"slide":2,"count":5,"ended":false}}"#),
+            Ok("playing 3".into())
+        );
+        assert_eq!(
+            ok(r#"{"ok":true,"result":{"active":true,"slide":4,"ended":true}}"#),
+            Ok("done".into())
+        );
+        assert_eq!(
+            ok(r#"{"ok":true,"result":{"active":false}}"#),
+            Ok("stopped".into())
+        );
+        assert_eq!(
+            ok(r#"{"ok":false,"error":{"reason":"unsupported","message":"only presentations"}}"#),
+            Err("DT Office: only presentations".into())
+        );
+        assert!(ok("").unwrap_err().contains("cập nhật DT Office"));
     }
 
     #[test]

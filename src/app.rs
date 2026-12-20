@@ -1767,7 +1767,7 @@ impl DtShowApp {
                             any_app,
                             egui::Checkbox::new(
                                 play_in_app,
-                                "Chiếu bằng PowerPoint/Keynote (giữ hiệu ứng, video)",
+                                "Chiếu bằng DT Office/PowerPoint/Keynote (giữ hiệu ứng, video)",
                             ),
                         );
                         if any_app && *play_in_app {
@@ -1775,7 +1775,7 @@ impl DtShowApp {
                                 ui.label("Chiếu bằng:");
                                 let shown = match (*player, app) {
                                     (DeckPlayer::Auto, Some(a)) => {
-                                        format!("Mặc định của máy ({})", a.name())
+                                        format!("Tự chọn ({})", a.name())
                                     }
                                     (p, _) => p.label().to_string(),
                                 };
@@ -1823,8 +1823,8 @@ impl DtShowApp {
                                 false,
                             ),
                             _ => (
-                                "Cài PowerPoint hoặc Keynote (miễn phí) để chiếu có hiệu ứng \
-                                 và video; hiện chiếu ảnh tĩnh."
+                                "Cài DT Office, PowerPoint hoặc Keynote (miễn phí) để chiếu có \
+                                 hiệu ứng và video; hiện chiếu ảnh tĩnh."
                                     .into(),
                                 false,
                             ),

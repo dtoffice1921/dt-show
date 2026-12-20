@@ -478,22 +478,27 @@ impl ItemKind {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum DeckPlayer {
-    /// The app macOS opens the file with, else PowerPoint, else Keynote.
+    /// DT Office when installed (PowerPoint and OpenDocument decks), else the app
+    /// macOS opens the file with, else PowerPoint, else Keynote.
     #[default]
     Auto,
     PowerPoint,
     Keynote,
+    /// DT Office, the sister suite, driven through its control socket (`dtoffice.rs`).
+    DtOffice,
 }
 
 impl DeckPlayer {
-    pub const ALL: [DeckPlayer; 3] = [
+    pub const ALL: [DeckPlayer; 4] = [
         DeckPlayer::Auto,
+        DeckPlayer::DtOffice,
         DeckPlayer::PowerPoint,
         DeckPlayer::Keynote,
     ];
     pub fn label(self) -> &'static str {
         match self {
-            DeckPlayer::Auto => "Ứng dụng mặc định của máy",
+            DeckPlayer::Auto => "Tự chọn (DT Office trước, rồi ứng dụng mặc định)",
+            DeckPlayer::DtOffice => "DT Office",
             DeckPlayer::PowerPoint => "PowerPoint",
             DeckPlayer::Keynote => "Keynote",
         }

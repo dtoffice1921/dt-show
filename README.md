@@ -99,9 +99,9 @@ the Mac to export a PDF, once, and caches it in `~/Library/Caches/DT Show/docume
 3. **LibreOffice** (free) if those are missing or cannot open the file, which is usually the case
    for OpenDocument (`.odp` `.odt` `.ods`).
 
-**Slide decks keep their animations and videos**: with "Chiếu bằng PowerPoint/Keynote" on (the
-default for `.pptx` `.ppt` `.key` when PowerPoint or Keynote is installed), DT Show has the app play
-the deck itself when it goes live:
+**Slide decks keep their animations and videos**: with "Chiếu bằng DT Office/PowerPoint/Keynote" on
+(the default for `.pptx` `.ppt` `.key` `.odp` when one of them is installed), DT Show has the app
+play the deck itself when it goes live:
 
 - The app shows the deck with every animation, transition, video and sound, where DT Show's output
   goes: full screen on the chosen screen, or, with "Cửa sổ ứng dụng", PowerPoint plays in a window
@@ -112,8 +112,11 @@ the deck itself when it goes live:
   phone and the stage display follow the slide shown.
 - After the last slide the playlist moves on by itself. If the app stops early (`Esc` in the app),
   DT Show shows the still slide instead.
-- "Chiếu bằng" picks the app per item. The default follows the Mac's default app for the file,
-  then PowerPoint, then Keynote. The first time, macOS asks whether DT Show may control it (choose
+- "Chiếu bằng" picks the app per item. The default ("Tự chọn") is **DT Office** when installed
+  (`.pptx` `.odp`), then the Mac's default app for the file, then PowerPoint, then Keynote. DT Office
+  plays in a window or full screen on any screen, opens in the background without taking the front,
+  needs no permission prompt and leaves nothing open. In DT Office, Trình chiếu › **Chiếu bằng DT
+  Show** saves the deck and adds it to DT Show. For PowerPoint and Keynote: the first time, macOS asks whether DT Show may control it (choose
   **OK**), and PowerPoint may ask to grant access to the folder.
 - Keynote's scripting cannot choose a screen or play in a window: it plays full screen where its own
   settings say (Play › Swap Displays). With "Cửa sổ ứng dụng" a Keynote deck is shown as stills.

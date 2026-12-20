@@ -4,6 +4,19 @@ Mỗi bản phát hành có một mục `## <phiên bản>`. CI chép mục đó
 phát hành trên GitHub, và nút **Kiểm tra cập nhật** trong DT Show hiện nó cho người
 dùng, nên viết bằng tiếng Việt, ngắn gọn, theo điều người dùng thấy được.
 
+## 0.5.0
+
+- **Chiếu bằng DT Office**: bài `.pptx` và `.odp` được DT Office chiếu, giữ hiệu ứng
+  chuyển slide, hiệu ứng động và video. DT Office chiếu được cả trong **cửa sổ** (Chiếu
+  ra "Cửa sổ ứng dụng") lẫn **toàn màn hình trên đúng màn hình bạn chọn**, không cần
+  cấp quyền điều khiển, không để lại cửa sổ nào khi tắt. DT Show vẫn ở phía trước, nên
+  phím Kế/Trước, bút trình chiếu và điện thoại điều khiển như thường.
+- Chế độ **Tự chọn** ưu tiên DT Office khi máy có cài, rồi mới tới ứng dụng mặc định,
+  PowerPoint, Keynote. Muốn dùng ứng dụng khác thì chọn ở mục "Chiếu bằng".
+- Nếu DT Office chưa mở, DT Show tự mở nó ở chế độ nền.
+- Cần DT Office bản mới (có nút **Chiếu bằng DT Show** ở thẻ Trình chiếu): nút này
+  lưu bài rồi chuyển sang DT Show.
+
 ## 0.4.0
 
 - **DT Show dùng DT Office** khi máy có cài: tệp PowerPoint, Word, Excel (cả .ppt,

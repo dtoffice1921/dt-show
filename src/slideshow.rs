@@ -1,5 +1,5 @@
-//! Full-fidelity slide shows: PowerPoint or Keynote plays a deck itself, with its
-//! animations, transitions, videos and sounds, and DT Show drives it.
+//! Full-fidelity slide shows: DT Office, PowerPoint or Keynote plays a deck itself,
+//! with its animations, transitions, videos and sounds, and DT Show drives it.
 //!
 //! A PDF of the deck (`convert.rs`) still feeds the operator previews and the phone,
 //! but while the app plays, the audience sees the app's own slide show. A worker
@@ -8,7 +8,12 @@
 //! which slide is up (clickers pressed while the app is in front included) and
 //! when the show has ended, so the playlist can move on.
 //!
-//! Only macOS has the apps; elsewhere `app_for` is `None` and decks show as PDF.
+//! DT Office is driven through its control socket instead of AppleScript
+//! (`dtoffice::ShowLink`): it plays in a window or full screen on the chosen
+//! display, opens without taking the front, and leaves no document behind.
+//!
+//! Only macOS has the apps; elsewhere `app_for` is `None` and decks show as PDF
+//! (unless `DT_SHOW_DTOFFICE_CONTROL` names a running DT Office development build).
 //! Which app plays a deck is the item's choice (`DeckPlayer`); `Auto` follows the
 //! Mac's default app for the file. Where the show goes follows DT Show's output:
 //! PowerPoint plays in a window over DT Show's audience window ("Cửa sổ ứng
@@ -31,6 +36,7 @@ use crate::model::{DeckPlayer, DocKind, document_kind, extension_of};
 pub enum App {
     PowerPoint,
     Keynote,
+    DtOffice,
 }
 
 impl App {
@@ -38,6 +44,7 @@ impl App {
         match self {
             App::PowerPoint => "PowerPoint",
             App::Keynote => "Keynote",
+            App::DtOffice => "DT Office",
         }
     }
 
@@ -45,6 +52,7 @@ impl App {
         match self {
             App::PowerPoint => "com.microsoft.Powerpoint",
             App::Keynote => "com.apple.iWork.Keynote",
+            App::DtOffice => crate::dtoffice::BUNDLE_ID,
         }
     }
 
@@ -53,17 +61,26 @@ impl App {
         match self {
             App::PowerPoint => "Microsoft PowerPoint",
             App::Keynote => "Keynote",
+            App::DtOffice => crate::dtoffice::NAMES[0],
         }
     }
 
     fn installed(self) -> bool {
-        crate::platform::app_installed(self.bundle_id(), self.app_name())
+        match self {
+            App::DtOffice => crate::dtoffice::can_present(),
+            _ => crate::platform::app_installed(self.bundle_id(), self.app_name()),
+        }
     }
 
     /// Whether the app can play in a window instead of full screen.
     pub fn plays_in_window(self) -> bool {
-        self == App::PowerPoint
+        self != App::Keynote
     }
+}
+
+/// Decks DT Office opens itself (its Slides editor: `.pptx`, `.odp`).
+fn dt_office_reads(ext: &str) -> bool {
+    matches!(ext, "pptx" | "odp")
 }
 
 /// Where the deck's show goes, in points from the top left of the main screen.
@@ -93,7 +110,8 @@ impl Placement {
 }
 
 /// The app that plays `path` for the item's `choice`, if it is installed. `Auto`
-/// tries the Mac's default app for the file first, then PowerPoint, then Keynote
+/// tries DT Office first (no AppleScript, a window or any screen, nothing left
+/// open), then the Mac's default app for the file, then PowerPoint, then Keynote
 /// (which opens PowerPoint files too). `None` for other documents, on other
 /// platforms, or when no suitable app is installed.
 pub fn app_for(path: &Path, choice: DeckPlayer) -> Option<App> {
@@ -104,28 +122,35 @@ pub fn app_for(path: &Path, choice: DeckPlayer) -> Option<App> {
     if fake_slides().is_some() {
         return Some(match choice {
             DeckPlayer::Keynote => App::Keynote,
+            DeckPlayer::DtOffice => App::DtOffice,
             _ => App::PowerPoint,
         });
     }
-    if !cfg!(target_os = "macos") {
+    if !cfg!(target_os = "macos") && !crate::dtoffice::can_present() {
         return None;
     }
-    let candidates = match ext.as_str() {
-        "key" => vec![App::Keynote],
-        "odp" => vec![],
-        _ => match choice {
-            DeckPlayer::PowerPoint => vec![App::PowerPoint],
-            DeckPlayer::Keynote => vec![App::Keynote],
-            DeckPlayer::Auto => {
-                let mut list = vec![App::PowerPoint, App::Keynote];
-                list.sort_by_key(|a| {
-                    !crate::platform::is_default_app(path, a.bundle_id(), a.app_name())
-                });
-                list
-            }
-        },
+    let candidates = match (ext.as_str(), choice) {
+        ("key", _) => vec![App::Keynote],
+        (_, DeckPlayer::PowerPoint) => vec![App::PowerPoint],
+        (_, DeckPlayer::Keynote) => vec![App::Keynote],
+        (_, DeckPlayer::DtOffice) => vec![App::DtOffice],
+        (_, DeckPlayer::Auto) => {
+            let mut list = vec![App::PowerPoint, App::Keynote];
+            list.sort_by_key(|a| {
+                !crate::platform::is_default_app(path, a.bundle_id(), a.app_name())
+            });
+            list.insert(0, App::DtOffice);
+            list
+        }
     };
-    candidates.into_iter().find(|a| a.installed())
+    candidates
+        .into_iter()
+        // PowerPoint and Keynote do not take OpenDocument decks
+        .filter(|a| match a {
+            App::DtOffice => dt_office_reads(&ext),
+            _ => ext != "odp",
+        })
+        .find(|a| a.installed())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -280,8 +305,11 @@ fn start_deck(
     {
         log::warn!("PowerPoint: không chọn được màn hình/kiểu chiếu: {e}");
     }
+    // name, slide, then the placement (DT Office plays there; the scripts ignore it)
+    let mut run_args = vec![deck.name.clone(), slide.to_string()];
+    run_args.extend(place.args());
     runner
-        .run(app, Script::Run, &[deck.name.clone(), slide.to_string()])
+        .run(app, Script::Run, &run_args)
         .map_err(|e| (Some(deck.clone()), e))?;
     if app == App::PowerPoint
         && matches!(place, Placement::Window(_))
@@ -304,7 +332,7 @@ impl Slideshow {
         let wake = move || ctx.request_repaint();
         match fake_slides() {
             Some(total) => Self::with_runner(FakeApp { total, slide: 0 }, wake),
-            None => Self::with_runner(Osascript, wake),
+            None => Self::with_runner(Apps::default(), wake),
         }
     }
 
@@ -570,6 +598,8 @@ return "stopped""#
         }
         // Keynote's scripting has neither a show type nor a screen.
         (App::Keynote, Script::Prepare | Script::Place) => "return",
+        // DT Office is driven through its socket (`Apps`), never AppleScript.
+        (App::DtOffice, _) => "return",
         (App::PowerPoint, Script::Open) => {
             r#"on run argv
     set p to item 1 of argv
@@ -729,6 +759,38 @@ impl Runner for FakeApp {
             _ => {}
         }
         Ok(String::new())
+    }
+}
+
+/// The real apps: DT Office through its socket, the others through AppleScript.
+#[derive(Default)]
+struct Apps {
+    office: crate::dtoffice::ShowLink,
+}
+
+impl Runner for Apps {
+    fn run(&mut self, app: App, script: Script, args: &[String]) -> Result<String, String> {
+        if app != App::DtOffice {
+            return Osascript.run(app, script, args);
+        }
+        use crate::dtoffice::Step;
+        let arg = |i: usize| args.get(i).map(String::as_str).unwrap_or_default();
+        let num = |i: usize| arg(i).parse::<f32>().unwrap_or(0.0);
+        let step = match script {
+            Script::Open => Step::Open(arg(0)),
+            Script::Run => Step::Run {
+                slide: arg(1).parse().unwrap_or(1),
+                rect: [num(3), num(4), num(5), num(6)],
+                window: arg(2) == "window",
+            },
+            Script::Next => Step::Next,
+            Script::Prev => Step::Prev,
+            Script::Stop => Step::Stop,
+            Script::Poll => Step::Poll,
+            // DT Office places its show itself and keeps its editor tab
+            Script::Prepare | Script::Place | Script::Close => return Ok(String::new()),
+        };
+        self.office.run(step)
     }
 }
 
@@ -907,7 +969,13 @@ mod tests {
                 strings(&["Deck.pptx", "window", "100", "80", "1280", "720"])
             )
         );
-        assert_eq!(calls[2], (Script::Run, strings(&["Deck.pptx", "2"])));
+        assert_eq!(
+            calls[2],
+            (
+                Script::Run,
+                strings(&["Deck.pptx", "2", "window", "100", "80", "1280", "720"])
+            )
+        );
         assert_eq!(calls[3].0, Script::Place);
         assert!(calls.iter().any(|c| c.0 == Script::Next));
         let n = calls.len();
@@ -982,5 +1050,37 @@ mod tests {
             [Script::Open, Script::Run, Script::Stop, Script::Close],
             "Keynote không có bước chọn màn hình; lỗi thì đóng tài liệu ngay"
         );
+    }
+    /// Against a running DT Office (development build):
+    /// `DT_SHOW_DTOFFICE_CONTROL=<control.json> DT_SHOW_DTO_DECK=<deck.pptx>
+    /// cargo test real_dt_office_show -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_dt_office_show() {
+        let deck = PathBuf::from(std::env::var_os("DT_SHOW_DTO_DECK").expect("DT_SHOW_DTO_DECK"));
+        assert_eq!(app_for(&deck, DeckPlayer::Auto), Some(App::DtOffice));
+        let show = Slideshow::with_runner(Apps::default(), || {});
+        let window = egui::Rect::from_min_size(egui::pos2(700.0, 400.0), egui::vec2(800.0, 450.0));
+        show.start(deck, App::DtOffice, 2, Placement::Window(window));
+        let s = wait_for(&show, |s| s.slide == Some(2));
+        assert_eq!(
+            (s.phase, s.slide),
+            (Phase::Playing, Some(2)),
+            "chiếu từ slide 2"
+        );
+        show.next();
+        let s = wait_for(&show, |s| s.slide == Some(3));
+        assert_eq!(s.slide, Some(3), "Kế sang slide 3");
+        show.prev();
+        let s = wait_for(&show, |s| s.slide == Some(2));
+        assert_eq!(s.slide, Some(2), "Trước về slide 2");
+        eprintln!("đang chiếu slide {:?}", s.slide);
+        std::thread::sleep(Duration::from_millis(1500));
+        for _ in 0..4 {
+            show.next();
+        }
+        let s = wait_for(&show, |s| s.phase == Phase::Ended);
+        assert_eq!(s.phase, Phase::Ended, "qua slide cuối thì kết thúc");
+        show.shutdown();
     }
 }
