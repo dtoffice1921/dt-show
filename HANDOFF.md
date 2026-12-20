@@ -95,7 +95,7 @@ Measures taken:
 - an LZMA DMG.
 
 Result of CI run 50580894100. Each run's numbers are in the "Size budget" step
-summary of `DT Show (macOS)`. The `size-and-performance` skill
+summary of `macOS`. The `size-and-performance` skill
 (`.claude/skills/`) explains how to keep them there.
 
 | Part             | Before (wgpu, bundled decoders and fonts) | Now         |
@@ -113,7 +113,7 @@ That leaves about 4 MB of headroom under the 10 MiB budget.
   the private DT Office repo (`rust/dt-show`) with `git subtree split`, so the history
   of the app came along.
 - Workflows: `CI` (Linux: fmt, clippy for Linux and macOS targets, tests, license
-  notices up to date) and `DT Show (macOS)` (tests, DMG, size budget, media
+  notices up to date) and `macOS` (tests, DMG, size budget, media
   self-test, smoke test, release on tags). macOS runner minutes are free for public
   repositories.
 - Code: MIT, copyright holder "DT Office" (`LICENSE`, `Cargo.toml`, `Info.plist`,
@@ -130,7 +130,7 @@ That leaves about 4 MB of headroom under the 10 MiB budget.
 
 ## Releasing
 
-1. Every push to `main` makes the `DT Show (macOS)` workflow upload
+1. Every push to `main` makes the `macOS` workflow upload
    `DT-Show-<version>.dmg` as the `DT-Show-macOS` artifact. Pushing a tag `v*`
    (for example `v0.1.0`) also creates a GitHub Release with the DMG attached.
 2. The build is ad-hoc signed: on another Mac the first launch needs right-click →

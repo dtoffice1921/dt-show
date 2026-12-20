@@ -24,7 +24,7 @@ Giao diện tiếng Việt. Không gửi dữ liệu ra ngoài máy.
 - **Bản phát hành:** trang [Releases](https://github.com/dtoffice1921/dt-show/releases)
   (tệp `DT-Show-<phiên bản>.dmg`).
 - **Bản mới nhất từ mã nguồn:** mở lần chạy gần nhất của workflow
-  [DT Show (macOS)](https://github.com/dtoffice1921/dt-show/actions/workflows/macos.yml)
+  [macOS](https://github.com/dtoffice1921/dt-show/actions/workflows/macos.yml)
   và tải artifact `DT-Show-macOS` (cần đăng nhập GitHub).
 
 Mở DMG, kéo **DT Show** vào **Applications**. Bản dựng chưa được Apple công chứng
@@ -92,7 +92,7 @@ DT_SHOW_NOTARY_PROFILE=<notarytool keychain profile> \
 macos/build-app.sh
 ```
 
-The `DT Show (macOS)` GitHub Actions workflow builds the DMG on every push to `main`
+The `macOS` GitHub Actions workflow builds the DMG on every push to `main`
 (or on demand) and uploads it as the `DT-Show-macOS` artifact. Pushing a tag such as
 `v0.1.0` also publishes a GitHub Release with the DMG. The workflow also:
 

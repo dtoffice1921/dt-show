@@ -81,7 +81,7 @@ macos/build-app.sh && macos/size-report.sh            # on a Mac: universal app,
 
 `rustup target add aarch64-apple-darwin x86_64-apple-darwin` makes the macOS
 `check`/`clippy` work on Linux without the Apple SDK. Linking needs a Mac, so the
-`DT Show (macOS)` workflow is the real test of macOS code. It runs unit tests on
+`macOS` workflow is the real test of macOS code. It runs unit tests on
 macOS, builds the DMG, checks the size budget, runs `--self-test-media` (plays the
 fixtures through AVFoundation to the end) and does a Finder-open / Dock-quit smoke
 test. Edit web pages with prettier formatting (`npx prettier --write src/web/*.html`).
