@@ -94,7 +94,8 @@ macos/build-app.sh
 
 The `macOS` GitHub Actions workflow builds the DMG on every push to `main`
 (or on demand) and uploads it as the `DT-Show-macOS` artifact. Pushing a tag such as
-`v0.1.0` also publishes a GitHub Release with the DMG. The workflow also:
+`v0.1.0`, or publishing a release with a new `v*` tag on GitHub's website, attaches
+the DMG to that GitHub Release. The workflow also:
 
 - checks the size budget;
 - plays the test video and audio through AVFoundation (`--self-test-media`);

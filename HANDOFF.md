@@ -132,7 +132,9 @@ That leaves about 4 MB of headroom under the 10 MiB budget.
 
 1. Every push to `main` makes the `macOS` workflow upload
    `DT-Show-<version>.dmg` as the `DT-Show-macOS` artifact. Pushing a tag `v*`
-   (for example `v0.1.0`) also creates a GitHub Release with the DMG attached.
+   (for example `v0.1.0`) also creates a GitHub Release with the DMG attached. A
+   release published on the website (Releases → Draft a new release, new tag `v*`)
+   gets the DMG the same way, a few minutes later.
 2. The build is ad-hoc signed: on another Mac the first launch needs right-click →
    Open.
 3. For a normal launch, set `DT_SHOW_SIGN_IDENTITY` (Developer ID Application) and
@@ -144,7 +146,7 @@ That leaves about 4 MB of headroom under the 10 MiB budget.
 ## Open decisions and next steps
 
 1. **Real-Mac pass**: run the checks listed under "Not verified".
-2. **First release**: tag `v0.1.0` once the real-Mac pass is done.
+2. **First release**: `v0.1.0` was requested by the owner on 2026-12-20; the tag is created on the website (this cloud environment cannot push tags).
 3. **Window capture** (show Keynote/PowerPoint/a browser): ScreenCaptureKit,
    `SCStream` frames into the same texture path as video. It needs the Screen
    Recording permission and an `NSScreenCaptureUsageDescription`.
