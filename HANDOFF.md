@@ -1,0 +1,142 @@
+# DT Show: handoff
+
+State of the project for whoever picks it up next (person or agent). Read
+`CLAUDE.md` for the rules and commands, and `README.md` for the feature list.
+
+_Last updated: 2026-12-20._
+
+## What exists
+
+A Mac presentation app in Rust (egui/eframe) modelled on how event operators work
+with tools like MShow:
+
+- a playlist of items;
+- an audience screen that shows only the live item;
+- an operator view with live and next previews;
+- a phone remote (QR code, LAN only, token-gated);
+- a stage display.
+
+The UI is in Vietnamese.
+
+| Area                                                                                                | Status                  |
+| --------------------------------------------------------------------------------------------------- | ----------------------- |
+| Playlist, sections, notes, `.dtshow` save/open (relative media paths)                               | Done                    |
+| Image, image folder slideshow, PDF (page per step), text, countdown, clock, whiteboard, solid color | Done                    |
+| **Video** (MP4/MOV/M4V) and **audio** (MP3/M4A/AAC/WAV/AIFF/CAF/FLAC)                               | Done, macOS only        |
+| Background music across items, ducking under video, "Phát nền ngay" before the show                 | Done                    |
+| Transport: pause/play (`K`), seek bar, loop, volume, auto-advance at end                            | Done                    |
+| Transitions (fade/slide/cut), black-out, drawing (pen/highlighter/laser), zoom to 300%              | Done                    |
+| Overlays: logo, lower third, ticker                                                                 | Done                    |
+| Phone remote: next/prev/black, pause video, stop music; stage display with time left                | Done                    |
+| Mac app: universal `.app`, DMG, Vietnamese menu bar, Finder/Dock open, quit-with-unsaved prompt     | Done                    |
+| Size: DMG budget 10 MiB enforced in CI                                                              | Done, see numbers below |
+| Window capture (Keynote/PowerPoint), camera, monitor names                                          | Not started             |
+
+## How video and audio work
+
+`src/playback/mod.rs` has two slots:
+
+- **`main`**: the live item's video, or audio that is not background music.
+  - Opens when the item goes live; a new take (going away and coming back) restarts
+    it from the start.
+  - Pauses during black-out.
+  - When the show moves on, the picture freezes on its last frame for the
+    transition and the sound fades out over 0.6 s.
+- **`music`**: an audio item with "Nhạc nền" on.
+  - Starts once per take of its item and keeps playing under later items.
+  - Ducks to silence while `main` plays audibly.
+  - Stops on "■ Tắt", on deleting its item, or when another background track
+    starts (cross-fade).
+  - "Phát nền ngay" starts it without going live (walk-in music before the show).
+
+On macOS `avf.rs` wraps `AVPlayer` with an `AVPlayerItemVideoOutput`, added once the
+item knows its size, with VideoToolbox scaling to at most 1920 px. Each repaint
+pulls the newest BGRA frame and uploads it to one texture; the audience window and
+every preview draw that texture. Posters and durations for previews come from
+`AVAssetImageGenerator` on the media worker (`codec/apple.rs`).
+
+Linux and Windows builds have no video or audio. `DT_SHOW_FAKE_MEDIA=1` swaps in a
+synthetic 12-second player so the playback UI can be developed and screenshotted
+there.
+
+## Verification status
+
+| Check                                                                                     | Where                   | Result                                                       |
+| ----------------------------------------------------------------------------------------- | ----------------------- | ------------------------------------------------------------ |
+| 23 unit tests (model, live, render, codec, playback decisions, remote)                    | Linux                   | Pass                                                         |
+| Unit tests incl. ImageIO, CoreGraphics PDF and AVFoundation probe                         | macOS CI                | Pass                                                         |
+| `cargo clippy --all-targets`, Linux and `aarch64-apple-darwin`                            | Linux                   | 0 warnings                                                   |
+| Playback UI (transport bar, K, auto-advance, music badge, time left) with the fake player | Linux, Xvfb screenshots | Looks right                                                  |
+| `--self-test-media`: AVPlayer plays fixture video and audio to the end, frames arrive     | macOS CI                | Pass: video 2.00 s, 36 frames, rgb(0, 80, 255); audio 1.45 s |
+| Universal build, DMG, size budget                                                         | macOS CI                | Pass: DMG 6.09 MB                                            |
+| Finder open + Dock quit smoke test                                                        | macOS CI                | Pass                                                         |
+
+**Not verified by a person on a real Mac yet:**
+
+- what the UI looks like on macOS (fonts, emoji fallback, OpenGL renderer);
+- video on a real second display;
+- background-music ducking by ear;
+- the phone remote over real Wi-Fi.
+
+Do these first on a Mac with a projector or TV.
+
+## Size
+
+The budget is 10 MiB for the DMG (MShow's download is under 10 MB).
+
+Measures taken:
+
+- glow renderer instead of wgpu;
+- no egui default fonts;
+- an Inter subset;
+- OS frameworks instead of the `image` and `hayro` crates on macOS;
+- env_logger without regex;
+- an `opt-level = "s"` release profile with per-crate `opt-level = 3`;
+- fat LTO;
+- an LZMA DMG.
+
+Result of CI run 50580894100. Each run's numbers are in the "Size budget" step
+summary of `DT Show (macOS)`. The `size-and-performance` skill
+(`.claude/skills/`) explains how to keep them there.
+
+| Part             | Before (wgpu, bundled decoders and fonts) | Now         |
+| ---------------- | ----------------------------------------- | ----------- |
+| `dt-show` arm64  | not measured                              | 8.31 MB     |
+| `dt-show` x86_64 | not measured                              | 9.15 MB     |
+| universal binary | not measured                              | 17.59 MB    |
+| DMG              | about 22 MB                               | **6.09 MB** |
+
+That leaves about 4 MB of headroom under the 10 MiB budget.
+
+## Releasing
+
+1. Push to the branch. The `DT Show (macOS)` workflow uploads `DT-Show-<version>.dmg`
+   as the `DT-Show-macOS` artifact.
+2. The build is ad-hoc signed: on another Mac the first launch needs right-click →
+   Open.
+3. For a normal launch, set `DT_SHOW_SIGN_IDENTITY` (Developer ID Application) and
+   `DT_SHOW_NOTARY_PROFILE` and run `macos/build-app.sh` on a Mac with that
+   certificate. This needs an Apple Developer account. CI has no signing secrets.
+4. Bump `version` in `Cargo.toml`; `build-app.sh` writes it and the git commit count
+   into `Info.plist`.
+
+## Open decisions and next steps
+
+1. **Repository.**
+   - The app lives in `rust/dt-show` of the private DT Office repo.
+   - The owner asked for it to be public. A new public repository for DT Show alone
+     was offered rather than making the whole DT Office repo public.
+   - Once it exists, move the app with history:
+     `git subtree split --prefix rust/dt-show`.
+   - Move the workflow to `.github/workflows/` there and drop the
+     `working-directory` and path filters.
+   - macOS runner minutes are free for public repositories.
+2. **Real-Mac pass**: run the checks listed under "Not verified".
+3. **Window capture** (show Keynote/PowerPoint/a browser): ScreenCaptureKit,
+   `SCStream` frames into the same texture path as video. It needs the Screen
+   Recording permission and an `NSScreenCaptureUsageDescription`.
+4. **Camera item**: `AVCaptureSession` + `AVCaptureVideoDataOutput`, same texture path.
+   Needs an `NSCameraUsageDescription`.
+5. **Monitor picker by name**: needs `NSScreen` (macOS) until egui exposes monitors.
+6. Video niceties: start/end trim points, fade in/out on the picture, a playlist of
+   background tracks.
