@@ -271,14 +271,12 @@ That leaves about 4 MB of headroom under the 10 MiB budget.
 ## Open decisions and next steps
 
 1. **Real-Mac pass**: run the checks listed under "Not verified".
-2. **First release with the updater**: the owner published `V0.2.0` (capital V,
-   tag on `e0b3f14`). Its release run failed the then case-sensitive tag check,
-   so the DMG was attached by a manual `release_tag` run built from `main`
-   (same 0.2.0 code plus the lint, license and `V` fixes). Installs older than
-   0.2.0 have no update button and need that DMG once by hand. Ask for a
-   lowercase `v` tag next time. **0.3.0** (Office conversion, "Chiếu bằng",
-   PowerPoint placement, layout fixes from the owner's first real-Mac report) needs
-   its release `v0.3.0`; updating 0.2.0 → 0.3.0 is the first test of the updater.
+2. **Releases so far**: `V0.2.0` (capital V; its DMG came from a manual
+   `release_tag` run) and `v0.3.0` (normal path). Updating 0.2.0 → 0.3.0 with
+   "Kiểm tra cập nhật" is the first real test of the updater; installs older than
+   0.2.0 need the DMG once by hand. A release made on the website starts two
+   `macOS` runs (the `release` event and the tag push) in one concurrency group:
+   one shows as cancelled, the other attaches the files. That is expected.
 3. **Window capture** (show Keynote/PowerPoint/a browser): ScreenCaptureKit,
    `SCStream` frames into the same texture path as video. It needs the Screen
    Recording permission and an `NSScreenCaptureUsageDescription`.
