@@ -22,10 +22,12 @@ The owner asked for these once so they never have to repeat them:
    - a `## <version>` section at the top of `CHANGELOG.md`, in Vietnamese and in
      the user's terms: CI copies it into the release notes and the update window
      shows it;
-   - a release tagged `v<version>` (exactly the `Cargo.toml` version, or CI fails).
+   - a release tagged `v<version>` (the `Cargo.toml` version, or CI fails).
      This cloud environment cannot push tags: tell the owner to create the release
      on the website from the merged commit; CI then attaches the DMG and its
-     `.sha256`. Never remove the `.sha256` asset or the tag check: the updater
+     `.sha256`. Check the release has both files (`gh api .../releases`); if not,
+     dispatch the `macOS` workflow on `main` with `release_tag` (HANDOFF.md,
+     "Releasing"). Never remove the `.sha256` asset or the tag check: the updater
      refuses a DMG it cannot verify.
 
 ## Ground rules

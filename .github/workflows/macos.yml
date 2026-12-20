@@ -2,8 +2,9 @@ name: macOS
 
 # Builds the universal DT Show.app and DMG, runs the unit tests on macOS, checks the
 # size budget, plays video and audio through AVFoundation headless, and smoke-tests
-# the bundle (Finder-style document open, Dock-style quit). A pushed tag `v*`, or a
-# release published on GitHub's website, attaches the DMG to that release.
+# the bundle (Finder-style document open, Dock-style quit). A pushed tag `v*`, a
+# release published on GitHub's website, or a manual run given `release_tag`
+# attaches the DMG to that release.
 
 on:
   push:
@@ -14,6 +15,11 @@ on:
     types: [published]
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Attach the DMG to this existing release (e.g. v0.2.0); empty = build only
+        required: false
+        default: ''
 
 concurrency:
   group: macos-${{ github.ref }}
@@ -98,28 +104,30 @@ jobs:
           if-no-files-found: ignore
 
       - name: Publish release (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
+        # startsWith is case-insensitive, so a tag typed as V0.2.0 is published too.
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag || github.ref_name }}
         # The in-app updater compares the tag with the running version and checks the
         # DMG against the .sha256 file, so both must be right. A release made on the
         # website already exists: attach the files, and fill in empty notes from
         # CHANGELOG.md.
         run: |
           VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          if [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $VERSION"
+          if [ "${TAG#[vV]}" != "$VERSION" ]; then
+            echo "::error::Tag $TAG does not match Cargo.toml version $VERSION"
             exit 1
           fi
           DMG="target/macos/DT-Show-$VERSION.dmg"
           (cd target/macos && shasum -a 256 "DT-Show-$VERSION.dmg" > "DT-Show-$VERSION.dmg.sha256")
           awk -v v="$VERSION" '$0 ~ "^## " v "( |$)" {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "$DMG" "$DMG.sha256" --clobber
-            if [ -z "$(gh release view "$GITHUB_REF_NAME" --json body --jq .body)" ] && [ -s notes.md ]; then
-              gh release edit "$GITHUB_REF_NAME" --notes-file notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$DMG" "$DMG.sha256" --clobber
+            if [ -z "$(gh release view "$TAG" --json body --jq .body)" ] && [ -s notes.md ]; then
+              gh release edit "$TAG" --notes-file notes.md
             fi
           else
-            gh release create "$GITHUB_REF_NAME" "$DMG" "$DMG.sha256" \
-              --title "DT Show $GITHUB_REF_NAME" --notes-file notes.md
+            gh release create "$TAG" "$DMG" "$DMG.sha256" \
+              --title "DT Show $TAG" --notes-file notes.md
           fi

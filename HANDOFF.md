@@ -230,8 +230,13 @@ That leaves about 4 MB of headroom under the 10 MiB budget.
    `DT-Show-<version>.dmg` as the `DT-Show-macOS` artifact. A release published on
    the website (Releases → Draft a new release, new tag `v<version>`) or a pushed
    tag `v*` gets the DMG and `DT-Show-<version>.dmg.sha256` attached a few minutes
-   later. CI fails if the tag is not exactly `v` + the `Cargo.toml` version. Empty
-   release notes are filled from the version's `CHANGELOG.md` section.
+   later. CI fails if the tag is not `v` (or `V`) + the `Cargo.toml` version.
+   Empty release notes are filled from the version's `CHANGELOG.md` section. If
+   that run failed or the release has no DMG, run the `macOS` workflow by hand
+   (Actions → macOS → Run workflow, or the API dispatch) on `main` with
+   `release_tag` set to the release's tag: it builds `main` and attaches the files.
+   Wait for the push run on `main` to finish first: both share a concurrency group
+   and the later one cancels the earlier.
 2. The in-app updater ("Kiểm tra cập nhật") then offers that release to every
    installed copy with an older version. Each release needs a higher version and a
    `CHANGELOG.md` section (CLAUDE.md, "With every change").
@@ -246,11 +251,12 @@ That leaves about 4 MB of headroom under the 10 MiB budget.
 ## Open decisions and next steps
 
 1. **Real-Mac pass**: run the checks listed under "Not verified".
-2. **First release with the updater**: `v0.2.0` (this branch). No release exists
-   on GitHub yet, so the updater says "Chưa có bản phát hành nào". After merging,
-   the owner creates release `v0.2.0` on the website (this cloud environment
-   cannot push tags). Installs older than 0.2.0 have no update button and need
-   the DMG once by hand.
+2. **First release with the updater**: the owner published `V0.2.0` (capital V,
+   tag on `e0b3f14`). Its release run failed the then case-sensitive tag check,
+   so the DMG was attached by a manual `release_tag` run built from `main`
+   (same 0.2.0 code plus the lint, license and `V` fixes). Installs older than
+   0.2.0 have no update button and need that DMG once by hand. Ask for a
+   lowercase `v` tag next time.
 3. **Window capture** (show Keynote/PowerPoint/a browser): ScreenCaptureKit,
    `SCStream` frames into the same texture path as video. It needs the Screen
    Recording permission and an `NSScreenCaptureUsageDescription`.

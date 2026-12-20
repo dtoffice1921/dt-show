@@ -64,7 +64,7 @@ pub enum Status {
 
 /// "1.2.3" or "v1.2.3" → (1, 2, 3).
 pub fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
-    let v = v.trim().trim_start_matches('v');
+    let v = v.trim().trim_start_matches(['v', 'V']);
     let core = v.split(['-', '+']).next()?;
     let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
     let major = parts.next()??;
@@ -486,6 +486,7 @@ mod tests {
     #[test]
     fn versions_compare_by_number() {
         assert_eq!(parse_version("v0.10.2"), Some((0, 10, 2)));
+        assert_eq!(parse_version("V0.2.0"), Some((0, 2, 0)));
         assert_eq!(parse_version("1.2"), Some((1, 2, 0)));
         assert_eq!(parse_version("1.2.3-beta.1"), Some((1, 2, 3)));
         assert_eq!(parse_version("abc"), None);
