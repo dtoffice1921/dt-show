@@ -353,7 +353,7 @@ That leaves about 4 MB of headroom under the 10 MiB budget.
    (released as `v0.4.0`, DMG attached).
    **0.5.0** plays decks in DT Office; it needs a DT Office built from
    `dtoffice1921/dt-office-private` branch `claude/zen-mccarthy-qdrw8i` (control
-   protocol 2) and release `v0.5.0`.
+   protocol 2); released as `v0.5.0` (DMG 6.8 MB).
 3. **DT Show ↔ DT Office, next**: black-out could go to DT Office's show (`show
 black`/`unblack` exist) instead of DT Show's audience window covering it; DT
    Office could say when a deck changed so DT Show refreshes its stills; a "Chiếu
