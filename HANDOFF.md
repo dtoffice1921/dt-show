@@ -347,12 +347,13 @@ That leaves about 4 MB of headroom under the 10 MiB budget.
    one shows as cancelled, the other attaches the files. That is expected.
    **0.3.1** answers the owner's second real-Mac report (EPERM copying the PDF out
    of PowerPoint's container; Keynote in the Dock but "not installed") and adds
-   the log; it needs release `v0.3.1`. **0.3.2**: the owner's third report
+   the log; released as `v0.3.1`. **0.3.2**: the owner's third report
    (PowerPoint no longer played since 0.3.0; Keynote windows left open). It was
-   never released on its own: **0.4.0** includes it and adds DT Office conversion.
+   never released on its own: **0.4.0** includes it and adds DT Office conversion
+   (released as `v0.4.0`, DMG attached).
    **0.5.0** plays decks in DT Office; it needs a DT Office built from
    `dtoffice1921/dt-office-private` branch `claude/zen-mccarthy-qdrw8i` (control
-   protocol 2) and release `v0.5.0` (also if `v0.4.0` was never made).
+   protocol 2) and release `v0.5.0`.
 3. **DT Show ↔ DT Office, next**: black-out could go to DT Office's show (`show
 black`/`unblack` exist) instead of DT Show's audience window covering it; DT
    Office could say when a deck changed so DT Show refreshes its stills; a "Chiếu
