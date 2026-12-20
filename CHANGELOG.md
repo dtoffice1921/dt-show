@@ -4,6 +4,16 @@ Mỗi bản phát hành có một mục `## <phiên bản>`. CI chép mục đó
 phát hành trên GitHub, và nút **Kiểm tra cập nhật** trong DT Show hiện nó cho người
 dùng, nên viết bằng tiếng Việt, ngắn gọn, theo điều người dùng thấy được.
 
+## 0.4.0
+
+- **DT Show dùng DT Office** khi máy có cài: tệp PowerPoint, Word, Excel (cả .ppt,
+  .doc, .odp, .odt, .ods, .csv, .md, .html) được DT Office chuyển sang PDF chạy
+  ngầm, không mở cửa sổ, không hỏi quyền truy cập thư mục. Không có DT Office thì
+  vẫn dùng PowerPoint, Keynote, Word, Pages, Excel, Numbers hoặc LibreOffice như cũ.
+- Nút **✎ Sửa trong DT Office** ở bảng bên phải: mở tệp trong DT Office để sửa, lưu
+  xong bấm ⟳ để DT Show nạp bản mới.
+- Gồm cả các bản sửa của 0.3.2 (chưa phát hành riêng).
+
 ## 0.3.2
 
 - Sửa lỗi **không chiếu được bằng PowerPoint** (từ bản 0.3.0): lệnh chọn màn hình

@@ -79,7 +79,8 @@ operator asks.
 
 - **Conversion** (`convert.rs`): `Item::from_path` turns any Office/iWork/OpenDocument
   file into a PDF item. The media cache's conversion thread calls `convert::to_pdf`,
-  which tries the installed Mac apps for the kind (`mac_apps`: PowerPoint/Keynote,
+  which tries **DT Office** first (`dtoffice.rs`, below), then the installed Mac
+  apps for the kind (`mac_apps`: PowerPoint/Keynote,
   Word/Pages, Excel/Numbers; the Mac's default app for the file first), then
   LibreOffice. Apps are found by bundle id through LaunchServices, else by name in
   /Applications, /System/Applications, ~/Applications and `fullPathForApplication`
@@ -94,6 +95,18 @@ operator asks.
   -1743 means the user refused the Automation prompt (`NSAppleEventsUsageDescription`
   in `Info.plist`). Timeout 300 s. The PDF has no animations or media; decks keep
   them by playing in the app (below).
+- **DT Office** (`dtoffice.rs`): the owner's own office suite (Electron, bundle id
+  `com.genoffice.app`, bundle name "DT Office", earlier "GenOffice"; source in the
+  private `dtoffice1921/dt-office-private`). Its bundled CLI
+  `Contents/Resources/cli/genoffice` runs `convert <file> --to pdf --out <path>
+--force --json` headless: no window, no AppleScript, no sandbox, no prompts. Formats
+  it only imports take two steps (`steps()`: ppt/odp → pptx, doc/odt → docx, ods →
+  xlsx, then pdf); the file in between is deleted. Errors come back as JSON on stdout
+  (`{status, message, suggestion?}`, `convert::wait` reads them through
+  `dtoffice::json_error`). `cli()` order: `DT_SHOW_GENOFFICE` (dev), the installed
+  app, `genoffice` in /usr/local/bin, /opt/homebrew/bin or PATH. The inspector's
+  "✎ Sửa trong DT Office" runs `open -a <DT Office.app> <file>`; ⟳ reloads after a
+  save. Next steps for the two apps are under "Open decisions".
 - **Decks in PowerPoint/Keynote** (`slideshow.rs`, `App::sync_slideshow`): a live
   `Pdf` item with `play_in_app` (default on) whose file `slideshow::app_for(path,
 player)` maps to an installed app is played by that app. `player` (`DeckPlayer`,
@@ -174,7 +187,9 @@ there.
 
 | Check                                                                                     | Where                   | Result                                                       |
 | ----------------------------------------------------------------------------------------- | ----------------------- | ------------------------------------------------------------ |
-| 44 unit tests (model, live, render, codec, convert, slideshow, update, playback, remote)  | Linux                   | Pass                                                         |
+| 47 unit tests (model, live, render, codec, convert, dtoffice, slideshow, update, …)       | Linux                   | Pass                                                         |
+| DT Office route: two-step ppt → pptx → pdf, JSON error, the file in between removed       | Linux, fake `genoffice` | Pass                                                         |
+| Real DT Office `genoffice` (dev build, Xvfb): pptx → pdf 5 pages 2.1 s; odt → docx → pdf  | Linux, `real_genoffice` | Pass                                                         |
 | Unit tests incl. ImageIO, CoreGraphics PDF and AVFoundation probe                         | macOS CI                | Pass                                                         |
 | `cargo clippy --all-targets`, Linux and `aarch64-apple-darwin`; CI clippy on Rust 1.100   | Linux, CI               | 0 warnings                                                   |
 | Playback UI (transport bar, K, auto-advance, music badge, time left) with the fake player | Linux, Xvfb screenshots | Looks right                                                  |
@@ -200,6 +215,8 @@ there.
   the Automation prompt, Office's Grant Access prompt for the cache folder, iWork
   writing there through the event's file reference), and the LaunchServices and
   by-name lookups;
+- conversion through the `genoffice` inside the installed DT Office.app (only a
+  Linux dev build was run), and "✎ Sửa trong DT Office";
 - trackpad pinch and two-finger scroll in the live preview and audience window;
 - the update install: download, `.sha256` check, `hdiutil`/`ditto` swap of the
   bundle in /Applications, relaunch (0.2.0 → 0.3.0 is the first real run);
@@ -301,14 +318,23 @@ That leaves about 4 MB of headroom under the 10 MiB budget.
    **0.3.1** answers the owner's second real-Mac report (EPERM copying the PDF out
    of PowerPoint's container; Keynote in the Dock but "not installed") and adds
    the log; it needs release `v0.3.1`. **0.3.2**: the owner's third report
-   (PowerPoint no longer played since 0.3.0; Keynote windows left open). It needs
-   `v0.3.2`.
-3. **Window capture** (show Keynote/PowerPoint/a browser): ScreenCaptureKit,
+   (PowerPoint no longer played since 0.3.0; Keynote windows left open). It was
+   never released on its own: **0.4.0** includes it, adds DT Office conversion and
+   needs release `v0.4.0`.
+3. **DT Show ↔ DT Office, next**: (a) DT Office Slides as a "Chiếu bằng" player:
+   DT Office's control socket (`userData/control.json`: endpoint + token, one JSON
+   request per connection, today `open` and `selection` only) would gain
+   `present {path, slide, display|bounds}`, `next`, `prev`, `goto`, `stop`, `state`,
+   driving its own show (`SlideShowView`/`AudienceView`, animations, video) on the
+   screen or window DT Show picks, which Keynote cannot do. (b) In DT Office, "Chiếu
+   bằng DT Show" / "Thêm vào DT Show" handing a file to DT Show (`open -a "DT Show"`).
+   Both need the owner's go-ahead.
+4. **Window capture** (show Keynote/PowerPoint/a browser): ScreenCaptureKit,
    `SCStream` frames into the same texture path as video. It needs the Screen
    Recording permission and an `NSScreenCaptureUsageDescription`.
-4. **Camera item**: `AVCaptureSession` + `AVCaptureVideoDataOutput`, same texture path.
+5. **Camera item**: `AVCaptureSession` + `AVCaptureVideoDataOutput`, same texture path.
    Needs an `NSCameraUsageDescription`.
-5. **Remember the output across launches**: the "Chiếu ra đâu?" choice is kept only
+6. **Remember the output across launches**: the "Chiếu ra đâu?" choice is kept only
    while the app runs (there is no preferences file yet).
-6. Video niceties: start/end trim points, fade in/out on the picture, a playlist of
+7. Video niceties: start/end trim points, fade in/out on the picture, a playlist of
    background tracks.

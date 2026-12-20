@@ -9,6 +9,7 @@ mod app;
 mod codec;
 mod convert;
 mod demo;
+mod dtoffice;
 mod live;
 mod media;
 mod model;

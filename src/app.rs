@@ -8,6 +8,7 @@ use egui::{
     TextureHandle, Ui, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
 };
 
+use crate::dtoffice;
 use crate::live::{Live, MAX_ZOOM, Stroke, Tool, format_duration, format_remaining};
 use crate::media::{Media, MediaKey};
 use crate::model::{
@@ -1675,6 +1676,7 @@ impl DtShowApp {
         let mut delete = false;
         let mut duplicate = false;
         let mut reload: Option<PathBuf> = None;
+        let mut edit_in_office: Option<PathBuf> = None;
         let mut go = false;
         let mut start_music: Option<(uuid::Uuid, PathBuf)> = None;
         let mut stop_music = false;
@@ -1746,6 +1748,16 @@ impl DtShowApp {
                     player,
                 } => {
                     path_row(ui, path, &mut reload);
+                    let office_reads = dtoffice::steps(&extension_of(path)).is_some();
+                    if office_reads
+                        && dtoffice::app().is_some()
+                        && ui
+                            .button("✎ Sửa trong DT Office")
+                            .on_hover_text("Sửa và lưu trong DT Office, rồi bấm ⟳ để nạp bản mới")
+                            .clicked()
+                    {
+                        edit_in_office = Some(path.clone());
+                    }
                     if document_kind(&extension_of(path)) == Some(DocKind::Slides) {
                         let app = slideshow::app_for(path, *player);
                         let any_app = DeckPlayer::ALL
@@ -1837,7 +1849,9 @@ impl DtShowApp {
                         .error(&MediaKey::pdf_page(path, 0, false))
                         .map(str::to_owned);
                     let status = if self.media.converting(path) {
-                        RichText::new(if cfg!(target_os = "macos") {
+                        RichText::new(if office_reads && dtoffice::cli().is_some() {
+                            "Đang chuyển sang PDF bằng DT Office… (lần sau mở ngay)"
+                        } else if cfg!(target_os = "macos") {
                             "Đang chuyển sang PDF… (lần sau mở ngay). Nếu PowerPoint, Word hay \
                              Excel hỏi quyền truy cập thư mục, bấm Cho phép (Grant Access)."
                         } else {
@@ -2067,6 +2081,11 @@ impl DtShowApp {
         }
         if let Some(p) = reload {
             self.media.invalidate(&p);
+        }
+        if let Some(p) = edit_in_office
+            && let Err(e) = dtoffice::open_for_editing(&p)
+        {
+            self.notify(e);
         }
         if let Some((id, path)) = start_music
             && let Err(e) = self.media.playback.start_music(id, &path)

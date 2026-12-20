@@ -170,6 +170,11 @@ pub fn cover_display(id: u32) -> bool {
 /// in another folder still counts. Cached for a few seconds: the inspector asks
 /// every frame.
 pub fn app_installed(bundle_id: &str, name: &str) -> bool {
+    app_location(bundle_id, name).is_some()
+}
+
+/// Where an installed Mac app is (`app_installed`), cached the same way.
+pub fn app_location(bundle_id: &str, name: &str) -> Option<PathBuf> {
     cached(format!("installed {bundle_id} {name}"), || {
         #[cfg(target_os = "macos")]
         {
@@ -185,7 +190,7 @@ pub fn app_installed(bundle_id: &str, name: &str) -> bool {
             None
         }
     })
-    .is_some()
+    .map(PathBuf::from)
 }
 
 /// Whether `app` (bundle identifier and name) is the one macOS opens `path` with

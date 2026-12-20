@@ -12,8 +12,9 @@ nền vẫn ở lại trên laptop của người điều khiển.
 
 - Danh sách phát kéo thả, chia mục theo màu, ghi chú cho từng mục.
 - Mở được PowerPoint, Word, Excel, Keynote, Pages, Numbers, OpenDocument: tự chuyển
-  sang PDF bằng ứng dụng có sẵn trên máy (Microsoft PowerPoint/Word/Excel,
-  Keynote/Pages/Numbers) hoặc LibreOffice.
+  sang PDF bằng ứng dụng có sẵn trên máy: **DT Office** trước tiên (chạy ngầm, không
+  hỏi quyền), rồi Microsoft PowerPoint/Word/Excel, Keynote/Pages/Numbers hoặc
+  LibreOffice. Nút **✎ Sửa trong DT Office** mở tệp ra sửa.
 - Trang A4 dọc chiếu vừa chiều ngang màn hình, cuộn từng đoạn; có xoay trang 90°.
 - Phóng to nội dung bằng trackpad (chụm hai ngón), phím `+` `-` `0`, hoặc chụm ngón
   trên màn hình xem trước của điện thoại.
@@ -87,12 +88,15 @@ them after the selected item. Dropping a `.dtshow` file opens it.
 DT Show does not carry an Office engine (it would not fit in 10 MiB). It asks an app already on
 the Mac to export a PDF, once, and caches it in `~/Library/Caches/DT Show/documents`:
 
-1. **Microsoft PowerPoint, Word or Excel**, or **Keynote, Pages or Numbers** (free from the App
+1. **DT Office**, the sister office suite, when installed: it converts PowerPoint, Word and Excel
+   files (also `.ppt` `.doc` `.odp` `.odt` `.ods` `.csv` `.md` `.html`) in the background, with no
+   window and no permission prompt.
+2. **Microsoft PowerPoint, Word or Excel**, or **Keynote, Pages or Numbers** (free from the App
    Store), whichever is installed, wherever it is installed. The Mac's default app for the file
    (Finder › Get Info › Open with) is tried first. The first time, macOS asks whether DT Show may
    control the app: choose **OK**. If you chose "Don't Allow", turn it back on in System Settings ›
    Privacy & Security › Automation.
-2. **LibreOffice** (free) if those are missing or cannot open the file, which is usually the case
+3. **LibreOffice** (free) if those are missing or cannot open the file, which is usually the case
    for OpenDocument (`.odp` `.odt` `.ods`).
 
 **Slide decks keep their animations and videos**: with "Chiếu bằng PowerPoint/Keynote" on (the
@@ -206,7 +210,8 @@ src/
   live.rs       runtime state: live item, transitions, timers, drawings
   render.rs     paints a 1920×1080 reference frame; shared by the audience screen and previews
   media.rs      still-media cache: worker-thread decoding, document conversion, GPU textures
-  convert.rs    Office/iWork documents to PDF via Office, iWork or LibreOffice
+  convert.rs    Office/iWork documents to PDF via DT Office, Office, iWork or LibreOffice
+  dtoffice.rs   DT Office's genoffice CLI: headless conversion, "Sửa trong DT Office"
   slideshow.rs  has PowerPoint or Keynote play a deck (AppleScript), follows its slide
   update.rs     "Kiểm tra cập nhật": newest GitHub release, verified DMG, replaces the app
   codec/        images, PDF pages, video posters: macOS frameworks, or image + hayro elsewhere

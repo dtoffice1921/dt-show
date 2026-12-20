@@ -1,6 +1,7 @@
 //! Converts presentations, text documents and spreadsheets to PDF, so they show and
 //! step like any PDF.
 //!
+//! - DT Office (`dtoffice.rs`), when installed: headless, no prompts.
 //! - macOS: whichever is installed of Microsoft PowerPoint, Word or Excel, Keynote,
 //!   Pages or Numbers (Apple's free apps), through AppleScript, or LibreOffice. The
 //!   Mac's default app for the file goes first. Nothing ships in the app.
@@ -60,9 +61,9 @@ pub fn to_pdf(path: &Path) -> Result<PathBuf, String> {
 fn missing_app_message(kind: DocKind, ext: &str) -> String {
     if cfg!(target_os = "macos") {
         let apps = match kind {
-            DocKind::Slides => "PowerPoint, Keynote",
-            DocKind::Text => "Word, Pages",
-            DocKind::Sheet => "Excel, Numbers",
+            DocKind::Slides => "DT Office, PowerPoint, Keynote",
+            DocKind::Text => "DT Office, Word, Pages",
+            DocKind::Sheet => "DT Office, Excel, Numbers",
         };
         format!(
             "Cần {apps} hoặc LibreOffice để mở tệp .{ext}. \
@@ -137,6 +138,7 @@ fn mac_apps(kind: DocKind) -> [MacApp; 2] {
 
 /// One way to turn a document into a PDF.
 enum Converter {
+    DtOffice(PathBuf),
     #[cfg(target_os = "macos")]
     Mac(MacApp),
     LibreOffice(PathBuf),
@@ -145,6 +147,7 @@ enum Converter {
 impl Converter {
     fn name(&self) -> &str {
         match self {
+            Converter::DtOffice(_) => "DT Office",
             #[cfg(target_os = "macos")]
             Converter::Mac(app) => app.name,
             Converter::LibreOffice(_) => "LibreOffice",
@@ -154,6 +157,7 @@ impl Converter {
     /// Converts `path` into a new PDF somewhere under `work` and returns its path.
     fn run(&self, path: &Path, work: &Path) -> Result<PathBuf, String> {
         match self {
+            Converter::DtOffice(cli) => crate::dtoffice::convert(cli, path, work),
             #[cfg(target_os = "macos")]
             Converter::Mac(app) => mac_export(*app, path, work),
             Converter::LibreOffice(soffice) => libreoffice_export(soffice, path, work),
@@ -163,6 +167,12 @@ impl Converter {
 
 fn converters(path: &Path, kind: DocKind) -> Vec<Converter> {
     let mut list = Vec::new();
+    // DT Office first: it converts headless, without AppleScript or sandbox prompts.
+    if crate::dtoffice::steps(&extension_of(path)).is_some()
+        && let Some(cli) = crate::dtoffice::cli()
+    {
+        list.push(Converter::DtOffice(cli));
+    }
     #[cfg(target_os = "macos")]
     {
         let mut apps = mac_apps(kind).to_vec();
@@ -303,7 +313,7 @@ fn run_export(app: MacApp, path: &Path, out: &Path) -> Result<(), String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("không chạy được osascript: {e}"))?;
-    wait(child, app.name)
+    wait(child, app.name).map(|_| ())
 }
 
 #[cfg(target_os = "macos")]
@@ -379,25 +389,27 @@ end run"#,
     )
 }
 
-/// Waits for a converter, killing it after `TIMEOUT`.
-fn wait(mut child: Child, name: &str) -> Result<(), String> {
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(_)) => {
-                let mut err = String::new();
-                if let Some(mut s) = child.stderr.take() {
-                    use std::io::Read;
-                    s.read_to_string(&mut err).ok();
-                }
-                let err = err.trim();
-                return Err(if err.is_empty() {
-                    format!("{name} báo lỗi")
-                } else {
-                    format!("{name}: {err}")
-                });
+/// Waits for a converter, killing it after `TIMEOUT`. Returns what it printed on
+/// stdout, or the error: a `genoffice --json` message, else stderr. Both pipes are
+/// drained on threads, so a chatty converter cannot block on a full pipe.
+pub(crate) fn wait(mut child: Child, name: &str) -> Result<String, String> {
+    fn drain(pipe: Option<impl std::io::Read + Send + 'static>) -> std::thread::JoinHandle<String> {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(mut p) = pipe {
+                let mut bytes = Vec::new();
+                p.read_to_end(&mut bytes).ok();
+                text = String::from_utf8_lossy(&bytes).into_owned();
             }
+            text
+        })
+    }
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
             Ok(None) if start.elapsed() > TIMEOUT => {
                 child.kill().ok();
                 child.wait().ok();
@@ -406,7 +418,18 @@ fn wait(mut child: Child, name: &str) -> Result<(), String> {
             Ok(None) => std::thread::sleep(Duration::from_millis(100)),
             Err(e) => return Err(e.to_string()),
         }
+    };
+    let out = stdout.join().unwrap_or_default();
+    let err = stderr.join().unwrap_or_default();
+    if status.success() {
+        return Ok(out);
     }
+    let err = crate::dtoffice::json_error(&out).unwrap_or_else(|| err.trim().to_string());
+    Err(if err.is_empty() {
+        format!("{name} báo lỗi")
+    } else {
+        format!("{name}: {err}")
+    })
 }
 
 fn move_file(from: &Path, to: &Path) -> Result<(), String> {

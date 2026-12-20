@@ -84,7 +84,8 @@ src/
   live.rs        runtime state: live item, transitions, timers, drawings
   render.rs      paints a 1920×1080 reference frame; shared by audience screen and previews
   media.rs       still-media cache (worker + conversion threads, textures, LRU); owns `Playback`
-  convert.rs     Office/iWork documents → PDF (Keynote/Pages/Numbers, LibreOffice), cache
+  convert.rs     Office/iWork documents → PDF (DT Office, Office, iWork, LibreOffice), cache
+  dtoffice.rs    DT Office (sister suite) through its bundled `genoffice` CLI
   slideshow.rs   PowerPoint/Keynote plays a deck; worker thread of AppleScripts + poll
   update.rs      "Kiểm tra cập nhật": GitHub latest release, DMG + sha256, swap the .app
   codec/         image / PDF / poster decoding
@@ -161,6 +162,11 @@ test. Edit web pages with prettier formatting (`npx prettier --write src/web/*.h
 - Never read another app's sandbox container (`~/Library/Containers/<other app>`):
   macOS protects it and the read fails with EPERM. Have the app write where DT
   Show can read (`convert::mac_export`).
+- DT Office's `genoffice` CLI is a contract with another repo (DT Office's
+  `packages/cli`: `convert` routes, `--json` envelope, exit codes). Check its
+  `NODE_ROUTES`/`APP_ROUTES` there before adding a format to `dtoffice::steps`;
+  a format it does not route fails with `unsupported`. Converter output is drained
+  on threads (`convert::wait`): never `wait()` on a child with piped output.
 - Never use a native macOS full-screen Space for the audience window
   (`with_fullscreen` → winit `toggleFullScreen`): on a real Mac it hid the
   operator window and the Dock could not bring it back. `platform::cover_display`
