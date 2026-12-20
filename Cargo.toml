@@ -29,3 +29,12 @@ env_logger = "0.11"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+strip = true
+
+# macOS: native menu bar, Finder "open document" and Dock quit handling, Metal renderer.
+[target.'cfg(target_os = "macos")'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["wgpu"] }
+muda = { version = "0.22", default-features = false }
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"

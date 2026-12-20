@@ -14,6 +14,7 @@ use crate::model::{
     Corner, Cursor, FILE_EXTENSION, Fit, Item, ItemKind, Show, TransitionKind, first_presentable,
     next_cursor, prev_cursor, step_count,
 };
+use crate::platform::{self, MenuAction, NativeMenu, SHORTCUT};
 use crate::remote::{ItemInfo, ListEntry, RemoteCmd, RemoteServer, Snapshot};
 use crate::render::{self, Audience, fit_canvas, paint_item, paint_program, preview_frame};
 
@@ -53,12 +54,14 @@ pub struct DtShowApp {
     qr: Option<(String, TextureHandle)>,
     toast: Option<(String, Instant)>,
     confirm_discard: Option<PendingFileAction>,
+    native_menu: NativeMenu,
 }
 
 #[derive(Clone)]
 enum PendingFileAction {
     New,
     Open,
+    OpenPath(PathBuf),
     Quit,
 }
 
@@ -86,6 +89,7 @@ impl DtShowApp {
             qr: None,
             toast: None,
             confirm_discard: None,
+            native_menu: NativeMenu::new(ctx),
         };
         match open {
             Some(path) => app.open_path(path),
@@ -95,7 +99,40 @@ impl DtShowApp {
                 app.selected = first_presentable(&app.show.items);
             }
         }
+        // A document double-clicked in Finder may have launched the app.
+        app.handle_os_open_requests(ctx);
         app
+    }
+
+    /// Files handed over by the OS (Finder double-click, drop on the Dock icon).
+    fn handle_os_open_requests(&mut self, ctx: &egui::Context) {
+        let files = platform::take_opened_files();
+        if files.is_empty() {
+            return;
+        }
+        let (shows, media): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|p| {
+            p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(FILE_EXTENSION))
+        });
+        if let Some(show) = shows.into_iter().last() {
+            self.request_file_action(PendingFileAction::OpenPath(show), ctx);
+        }
+        let items: Vec<Item> = media.iter().filter_map(|p| Item::from_path(p)).collect();
+        self.insert_items(items);
+    }
+
+    fn toggle_remote(&mut self) {
+        if self.remote.is_running() {
+            self.remote.stop();
+            self.show_qr = false;
+        } else {
+            self.remote.start();
+            self.show_qr = self.remote.is_running();
+            self.qr = None;
+            if let Some(e) = self.remote.last_error.clone() {
+                self.notify(e);
+            }
+        }
     }
 
     // ───────────────────────── files ─────────────────────────
@@ -116,6 +153,7 @@ impl DtShowApp {
                 self.saved_show = show.clone();
                 self.show = show;
                 self.selected = first_presentable(&self.show.items);
+                log::info!("opened show {}", path.display());
                 self.notify(format!("Đã mở {}", path.display()));
                 self.file = Some(path);
             }
@@ -141,6 +179,7 @@ impl DtShowApp {
                     self.open_path(path);
                 }
             }
+            PendingFileAction::OpenPath(path) => self.open_path(path),
             PendingFileAction::Quit => {
                 self.saved_show = self.show.clone();
                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -531,6 +570,28 @@ impl eframe::App for DtShowApp {
         self.handle_dropped_files(&ctx);
 
         let mut actions = self.global_shortcuts(&ctx);
+        for m in self.native_menu.poll() {
+            match m {
+                MenuAction::New => self.request_file_action(PendingFileAction::New, &ctx),
+                MenuAction::Open => self.request_file_action(PendingFileAction::Open, &ctx),
+                MenuAction::Save => {
+                    self.save(false);
+                }
+                MenuAction::SaveAs => {
+                    self.save(true);
+                }
+                MenuAction::StartStop => actions.push(Action::StartStop),
+                MenuAction::Black => actions.push(Action::ToggleBlack),
+                MenuAction::Next => actions.push(Action::Next),
+                MenuAction::Prev => actions.push(Action::Prev),
+                MenuAction::Remote => self.toggle_remote(),
+                MenuAction::Stage => self.stage_window = !self.stage_window,
+            }
+        }
+        self.handle_os_open_requests(&ctx);
+        if platform::take_quit_request() {
+            self.request_file_action(PendingFileAction::Quit, &ctx);
+        }
         for cmd in self.remote.poll_commands() {
             match cmd {
                 RemoteCmd::Next => actions.push(Action::Next),
@@ -572,6 +633,13 @@ impl eframe::App for DtShowApp {
             self.apply(a);
         }
 
+        platform::set_unsaved_changes(self.dirty());
+        self.native_menu.sync(
+            self.live.presenting,
+            self.remote.is_running(),
+            self.stage_window,
+        );
+
         if self.remote.is_running() {
             let snap = self.snapshot();
             self.remote.publish(snap);
@@ -604,15 +672,15 @@ impl DtShowApp {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.menu_button("Tệp", |ui| {
-                    if ui.button("Mới  (Ctrl+N)").clicked() {
+                    if ui.button(format!("Mới  ({SHORTCUT}N)")).clicked() {
                         self.request_file_action(PendingFileAction::New, ctx);
                         ui.close();
                     }
-                    if ui.button("Mở…  (Ctrl+O)").clicked() {
+                    if ui.button(format!("Mở…  ({SHORTCUT}O)")).clicked() {
                         self.request_file_action(PendingFileAction::Open, ctx);
                         ui.close();
                     }
-                    if ui.button("Lưu  (Ctrl+S)").clicked() {
+                    if ui.button(format!("Lưu  ({SHORTCUT}S)")).clicked() {
                         self.save(false);
                         ui.close();
                     }
@@ -689,17 +757,7 @@ impl DtShowApp {
                         .on_hover_text("Điều khiển bằng điện thoại cùng mạng Wi-Fi")
                         .clicked()
                     {
-                        if remote_on {
-                            self.remote.stop();
-                            self.show_qr = false;
-                        } else {
-                            self.remote.start();
-                            self.show_qr = self.remote.is_running();
-                            self.qr = None;
-                            if let Some(e) = self.remote.last_error.clone() {
-                                self.notify(e);
-                            }
-                        }
+                        self.toggle_remote();
                     }
                     if remote_on && ui.button("Mã QR").clicked() {
                         self.show_qr = true;

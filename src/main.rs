@@ -10,6 +10,7 @@ mod demo;
 mod live;
 mod media;
 mod model;
+mod platform;
 mod remote;
 mod render;
 
@@ -17,7 +18,8 @@ use std::path::PathBuf;
 
 fn main() -> eframe::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    let open: Option<PathBuf> = std::env::args_os().nth(1).map(PathBuf::from);
+    platform::install_early();
+    let open: Option<PathBuf> = platform::file_from_args();
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -25,7 +27,11 @@ fn main() -> eframe::Result<()> {
             .with_app_id("dt-show")
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([960.0, 600.0])
-            .with_drag_and_drop(true),
+            .with_drag_and_drop(true)
+            .with_icon(app_icon()),
+        // Metal on macOS; OpenGL elsewhere keeps the Linux/Windows build light.
+        #[cfg(target_os = "macos")]
+        renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
     eframe::run_native(
@@ -33,4 +39,8 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| Ok(Box::new(app::DtShowApp::new(cc, open)))),
     )
+}
+
+fn app_icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")).unwrap_or_default()
 }
