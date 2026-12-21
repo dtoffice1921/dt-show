@@ -370,9 +370,9 @@ fn export_script(app: MacApp) -> String {
     set wasRunning to application "{app}" is running
     with timeout of 280 seconds
         tell application "{app}"
-            set before to count of {docs}
+            set countBefore to count of {docs}
             {open}
-            set opened to (count of {docs}) > before
+            set opened to (count of {docs}) > countBefore
             try
                 {save}
             on error msg number num
@@ -480,6 +480,41 @@ fn cache_dir() -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// AppleScript compiles a whole script before running it, so one reserved word
+    /// used as a variable (`before`, in 0.6.0 and earlier) fails every export. Only
+    /// the apps on this Mac are checked: their terms come from their dictionaries.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn export_scripts_compile() {
+        for app in [DocKind::Slides, DocKind::Text, DocKind::Sheet]
+            .into_iter()
+            .flat_map(mac_apps)
+        {
+            let script = export_script(app);
+            assert!(!script.contains("set before "), "{}", app.name);
+            if !crate::platform::app_installed(app.bundle, app.app) {
+                continue;
+            }
+            let out =
+                std::env::temp_dir().join(format!("dtshow-{}.scpt", uuid::Uuid::new_v4().simple()));
+            let run = Command::new("/usr/bin/osacompile")
+                .arg("-o")
+                .arg(&out)
+                .arg("-e")
+                .arg(&script)
+                .output()
+                .unwrap();
+            std::fs::remove_file(&out).ok();
+            assert!(
+                run.status.success(),
+                "{}: {}",
+                app.name,
+                String::from_utf8_lossy(&run.stderr)
+            );
+            eprintln!("{} ok", app.name);
+        }
+    }
 
     #[test]
     fn only_documents_need_conversion() {

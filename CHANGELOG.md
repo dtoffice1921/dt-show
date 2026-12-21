@@ -4,6 +4,14 @@ Mỗi bản phát hành có một mục `## <phiên bản>`. CI chép mục đó
 phát hành trên GitHub, và nút **Kiểm tra cập nhật** trong DT Show hiện nó cho người
 dùng, nên viết bằng tiếng Việt, ngắn gọn, theo điều người dùng thấy được.
 
+## 0.6.1
+
+- Sửa lỗi **không chuyển được tài liệu bằng PowerPoint, Keynote, Word, Pages, Excel và
+  Numbers** ("syntax error: Mong đợi biểu thức nhưng tìm thấy “to”"). Các ứng dụng này
+  là đường dự phòng khi DT Office không chuyển được tệp.
+- Nếu gặp lỗi "DT Office: export did not produce a file", hãy cập nhật DT Office lên
+  1.1.4: lỗi đó nằm ở DT Office và đã sửa trong bản này.
+
 ## 0.6.0
 
 - **Chiếu cửa sổ đang mở**: nút **＋ Cửa sổ…** cho chọn một hay nhiều cửa sổ đang mở

@@ -3,7 +3,7 @@
 State of the project for whoever picks it up next (person or agent). Read
 `CLAUDE.md` for the rules and commands, and `README.md` for the feature list.
 
-_Last updated: 2026-12-21 (0.6.0 released)._
+_Last updated: 2026-12-21 (0.6.1)._
 
 ## What exists
 
@@ -262,6 +262,7 @@ the stage display keep their own colors in both looks.
 | Real DT Office `genoffice` (dev build, Xvfb): pptx → pdf 5 pages 2.1 s; odt → docx → pdf                                         | Linux, `real_genoffice`                 | Pass                                                                 |
 | Real DT Office show via the worker: start at slide 2, Next, Prev, past the end → Ended                                           | Linux, Xvfb, `real_dt_office_show`      | Pass, 2.7 s                                                          |
 | 0.6.0: DT Office 1.1.2 (merge branch) plays a 57-slide deck from /tmp: 2 Next while opening, every slide to 57, Prev, end        | Linux, Xvfb, `real_dt_office_long_deck` | Pass, 5.1 s (first run found DT Office's temp-file bug, fixed there) |
+| 0.6.1: export scripts for PowerPoint, Keynote, Word, Pages, Excel, Numbers compile (`export_scripts_compile`)                    | Owner's Mac, `osacompile`               | Pass; the exports themselves were not run                            |
 | 0.6.0: released DT Office 1.1.2 plays a 57-slide deck from /private/tmp and from Downloads, `control.json` found in `DT Office/` | Owner's Mac, `real_dt_office_long_deck` | Pass, 5.0 s and 4.8 s                                                |
 | 0.6.0: 56 unit tests incl. window resolve/grid, steps queued during a slow start, DT Office profile names                        | Linux                                   | Pass                                                                 |
 | 0.6.0: light and dark looks, window picker, 3 fake windows tiled on the audience window                                          | Linux, Xvfb screenshots                 | Looks right                                                          |
@@ -285,9 +286,14 @@ into `main` yet). The release run was dropped for lack of Apple-silicon runners;
 run with `--ref v0.6.0 -f release_tag=v0.6.0 -f runner=macos-15-intel` attached the DMG and
 `.sha256` (use the tag as the ref: `main` does not have 0.6.0). Installed on the owner's Mac.
 
-**Known problem in DT Office 1.1.2:** with its main window closed but the app still
+**0.6.1:** the export AppleScript used `before`, a reserved word, as a variable, so every
+Office/iWork export failed to compile (-2741). It showed when DT Office's own conversion
+failed with "export did not produce a file": DT Office wrote the PDF, then hung or reported
+failure (fixed in DT Office 1.1.4, bug 10 in its HANDOFF.md).
+
+**Fixed in DT Office 1.1.3, present in 1.1.2:** with its main window closed but the app still
 running, `present` fails with "GenOffice cannot open …" (bug 8 in DT Office's HANDOFF.md,
-to be fixed there). Keep the DT Office window open until then.
+fixed in 1.1.3).
 
 **Not verified by a person on a real Mac yet:**
 
@@ -423,8 +429,9 @@ That leaves about 4 MB of headroom under the 10 MiB budget.
    the new look, and the fix for the owner's report "a 57-slide deck shows 1/57 but
    stays on slide 1" (DT Office 1.1.2's "DTOffice" userData folder). It pairs with
    DT Office 1.1.2 (branch `claude/merge-release-1.1.0-179783328224544`, which also
-   fixes `present` for decks in temporary folders). Not released yet: the owner
-   creates `v0.6.0`.
+   fixes `present` for decks in temporary folders). Released as
+   `v0.6.0`. **0.6.1** fixes the Office/iWork export scripts; release it after DT
+   Office 1.1.4, which its notes name.
 3. **DT Show ↔ DT Office, next**: black-out could go to DT Office's show (`show
 black`/`unblack` exist) instead of DT Show's audience window covering it; DT
    Office could say when a deck changed so DT Show refreshes its stills; a "Chiếu
