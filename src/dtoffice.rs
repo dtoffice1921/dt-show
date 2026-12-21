@@ -23,8 +23,25 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub const BUNDLE_ID: &str = "com.genoffice.app";
-/// Bundle names on disk: the current one, then the suite's earlier name.
-pub const NAMES: [&str; 2] = ["DT Office", "GenOffice"];
+/// Bundle names on disk: the current one ("DTOffice" since DT Office 1.1.2), then
+/// the suite's earlier names.
+pub const NAMES: [&str; 3] = ["DTOffice", "DT Office", "GenOffice"];
+
+/// DT Office's Electron userData folders, where it publishes `control.json`: the
+/// same lists, in the same order, as `PACKAGED_PROFILES` and `DEV_PROFILES` in DT
+/// Office's `packages/cli/src/gui.ts`. DT Office keeps using the first of them that
+/// has data, so a Mac that ran an older build still has its control file under an
+/// older name.
+const PROFILES: [&str; 8] = [
+    "DTOffice",
+    "DT Office",
+    "GenOffice",
+    "AI Office",
+    "DTOffice-Dev",
+    "GenOffice-Dev",
+    "GenOffice Dev",
+    "DT Office-Dev",
+];
 
 /// The formats DT Office converts, each with the steps to PDF.
 pub fn steps(ext: &str) -> Option<&'static [&'static str]> {
@@ -182,9 +199,9 @@ fn cli_presents(version: Option<&str>) -> bool {
         .is_some_and(|v| v >= PRESENT_CLI)
 }
 
-/// Where DT Office publishes `control.json`: its Electron userData folder
-/// ("GenOffice"; "-Dev" / " Dev" for development builds), where DT Office's own
-/// CLI looks for it too (`packages/cli/src/gui.ts`).
+/// Where DT Office publishes `control.json`: its Electron userData folder (one of
+/// `PROFILES`), where DT Office's own CLI looks for it too
+/// (`packages/cli/src/gui.ts`).
 fn control_files() -> Vec<PathBuf> {
     if let Some(file) = dev_control() {
         return vec![file];
@@ -199,7 +216,7 @@ fn control_files() -> Vec<PathBuf> {
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".config"))
     };
-    ["GenOffice", "GenOffice-Dev", "GenOffice Dev"]
+    PROFILES
         .iter()
         .map(|d| base.join(d).join("control.json"))
         .collect()
@@ -422,6 +439,20 @@ mod tests {
         assert_eq!(steps("ods"), Some(&["xlsx", "pdf"][..]));
         assert_eq!(steps("key"), None);
         assert_eq!(steps("txt"), None);
+    }
+
+    #[test]
+    fn finds_the_control_file_of_every_dt_office_name() {
+        let names: Vec<String> = control_files()
+            .iter()
+            .filter_map(|f| Some(f.parent()?.file_name()?.to_string_lossy().into_owned()))
+            .collect();
+        if dev_control().is_none() && std::env::var_os("HOME").is_some() {
+            for name in ["DTOffice", "DT Office", "GenOffice", "DTOffice-Dev"] {
+                assert!(names.iter().any(|n| n == name), "thiếu thư mục {name}");
+            }
+            assert_eq!(names[0], "DTOffice", "tên hiện tại được thử trước");
+        }
     }
 
     #[test]

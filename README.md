@@ -18,6 +18,9 @@ nền vẫn ở lại trên laptop của người điều khiển.
 - Trang A4 dọc chiếu vừa chiều ngang màn hình, cuộn từng đoạn; có xoay trang 90°.
 - Phóng to nội dung bằng trackpad (chụm hai ngón), phím `+` `-` `0`, hoặc chụm ngón
   trên màn hình xem trước của điện thoại.
+- Chiếu **một hay nhiều cửa sổ đang mở** (trình duyệt, bảng tính, Zoom…) lên màn hình
+  khán giả, xếp cạnh nhau, hình cập nhật trực tiếp.
+- Giao diện sáng nhiều màu (hoặc tối cho phòng tối), mỗi loại mục một màu.
 - Gắn nhạc nền vào bất kỳ mục nào (nút **♪ Nhạc kèm**), hoặc phát nhạc ngay từ menu **♪ Nhạc**.
 - Video và nhạc giải mã bằng phần cứng của macOS; nhạc nền tự giảm âm lượng khi phát video.
 - Điều khiển từ điện thoại qua mã QR (chỉ trong mạng nội bộ, có mã bảo vệ), không cần cài app.
@@ -59,7 +62,9 @@ Windows for development, without video and audio.
 | Area             | What it does                                                                                                                                                 |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Playlist         | Drag to reorder, colored named sections, per-item notes, saved as one `.dtshow` file (JSON)                                                                  |
-| Item types       | Image, image folder slideshow, PDF (each page is a step), video, music, text, countdown, clock, whiteboard, color                                            |
+| Item types       | Image, image folder slideshow, PDF (each page is a step), video, music, text, countdown, clock, whiteboard, color, open windows                              |
+| Open windows     | Pick one or more windows of other apps; they show live on the audience screen, side by side, even when covered (needs Screen Recording access)               |
+| Look             | Light pastel board look by default, each item kind in its own color; dark look in Tệp › Giao diện tối, remembered                                            |
 | Documents        | PowerPoint, Word, Excel, Keynote, Pages, Numbers, OpenDocument, RTF: converted to PDF once, cached, then shown like a PDF                                    |
 | Page views       | Whole page, top/bottom halves, or fit width (a portrait A4 page becomes 3 overlapping 16:9 bands); rotate 90°/180°/270°                                      |
 | Zoom             | Trackpad pinch or `⌘`-scroll, two-finger scroll or drag to pan, double-click / `0` to reset, up to 400%; also from the phone                                 |

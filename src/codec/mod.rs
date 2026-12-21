@@ -11,6 +11,8 @@
 mod apple;
 #[cfg(target_os = "macos")]
 use apple as backend;
+#[cfg(target_os = "macos")]
+pub use apple::scaled_cgimage;
 
 #[cfg(not(target_os = "macos"))]
 mod portable;

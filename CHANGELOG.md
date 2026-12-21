@@ -4,6 +4,25 @@ Mỗi bản phát hành có một mục `## <phiên bản>`. CI chép mục đó
 phát hành trên GitHub, và nút **Kiểm tra cập nhật** trong DT Show hiện nó cho người
 dùng, nên viết bằng tiếng Việt, ngắn gọn, theo điều người dùng thấy được.
 
+## 0.6.0
+
+- **Chiếu cửa sổ đang mở**: nút **＋ Cửa sổ…** cho chọn một hay nhiều cửa sổ đang mở
+  (trình duyệt, bảng tính, Zoom, bảng tương tác…). Chọn nhiều thì xếp cạnh nhau trên
+  màn hình khán giả, hoặc bấm "Thêm … mục riêng" để mỗi cửa sổ thành một mục. Khán giả
+  thấy hình trực tiếp, kể cả khi cửa sổ bị che; bạn vẫn dùng cửa sổ đó bình thường.
+  Lần đầu, macOS hỏi quyền **Ghi màn hình**: bật cho DT Show rồi mở lại DT Show.
+- **Giao diện mới**: nền sáng, thẻ trắng bo góc, tiêu đề "Phần" tô màu như tiêu đề
+  cột, mỗi mục có huy hiệu màu theo loại (chữ, tài liệu, ảnh, video, nhạc…). Vẫn có
+  **Giao diện tối** trong menu Tệp cho phòng tối; lựa chọn được nhớ cho lần sau.
+- Sửa lỗi **chiếu PowerPoint chỉ đứng ở slide 1, không chuyển được** với DT Office
+  bản mới (tên DTOffice): DT Show nay tìm thấy DT Office dù nó lưu dữ liệu dưới tên
+  "DTOffice", "DT Office" hay "GenOffice".
+- Trong lúc DT Office còn đang mở bài, bấm Kế/Trước vẫn chuyển ảnh tĩnh ngay, rồi
+  DT Office bắt kịp đúng slide khi bắt đầu chiếu. Nếu DT Office không chiếu được, DT
+  Show giữ nguyên slide bạn đã tới.
+- Cần DT Office 1.1.2 trở lên để chiếu bài có hiệu ứng (bản này cũng sửa lỗi chiếu bài
+  mở từ tệp đính kèm hoặc thư mục tạm).
+
 ## 0.5.0
 
 - **Chiếu bằng DT Office**: bài `.pptx` và `.odp` được DT Office chiếu, giữ hiệu ứng

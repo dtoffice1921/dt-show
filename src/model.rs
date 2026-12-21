@@ -349,6 +349,15 @@ pub enum ItemKind {
         #[serde(default)]
         auto_advance: bool,
     },
+    /// Live picture of one or more windows open on this Mac (a browser, a
+    /// spreadsheet, a video call), side by side (`capture.rs`).
+    Windows {
+        windows: Vec<crate::capture::WindowRef>,
+        #[serde(default)]
+        fit: Fit,
+        #[serde(default)]
+        background: Rgb,
+    },
     /// Music or a sound effect.
     Audio {
         path: PathBuf,
@@ -385,6 +394,7 @@ impl ItemKind {
             ItemKind::Clock { .. } => "Đồng hồ",
             ItemKind::Whiteboard { .. } => "Bảng trắng",
             ItemKind::Blank { .. } => "Màn trống",
+            ItemKind::Windows { .. } => "Cửa sổ đang mở",
             ItemKind::Video { .. } => "Video",
             ItemKind::Audio { .. } => "Nhạc",
         }
@@ -401,6 +411,7 @@ impl ItemKind {
             ItemKind::Clock { .. } => "🕐",
             ItemKind::Whiteboard { .. } => "✏",
             ItemKind::Blank { .. } => "■",
+            ItemKind::Windows { .. } => "⧉",
             ItemKind::Video { .. } => "🎬",
             ItemKind::Audio { .. } => "♪",
         }

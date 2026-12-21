@@ -120,6 +120,8 @@ pub struct Media {
     frame: u64,
     bytes: usize,
     pub playback: Playback,
+    /// Live pictures of open windows ("Cửa sổ đang mở" items).
+    pub windows: crate::capture::Capturer,
 }
 
 impl Media {
@@ -178,12 +180,14 @@ impl Media {
             frame: 0,
             bytes: 0,
             playback: Playback::new(),
+            windows: crate::capture::Capturer::new(ctx),
         }
     }
 
     /// Collects finished decodes and conversions. Call once per frame.
     pub fn pump(&mut self, ctx: &egui::Context) {
         self.frame += 1;
+        self.windows.pump(ctx);
         while let Ok((path, result)) = self.convert_rx.try_recv() {
             let doc = match result {
                 Ok(pdf) => Doc::Ready(pdf),

@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod capture;
 mod codec;
 mod convert;
 mod demo;
@@ -19,6 +20,7 @@ mod remote;
 mod render;
 mod selftest;
 mod slideshow;
+mod theme;
 mod update;
 
 use std::path::PathBuf;

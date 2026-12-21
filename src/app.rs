@@ -8,6 +8,7 @@ use egui::{
     TextureHandle, Ui, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
 };
 
+use crate::capture::{self, WindowInfo, WindowRef};
 use crate::dtoffice;
 use crate::live::{Live, MAX_ZOOM, Stroke, Tool, format_duration, format_remaining};
 use crate::media::{Media, MediaKey};
@@ -20,11 +21,9 @@ use crate::platform::{self, MenuAction, NativeMenu, SHORTCUT};
 use crate::remote::{ItemInfo, ListEntry, RemoteCmd, RemoteServer, Snapshot};
 use crate::render::{self, Audience, fit_canvas, paint_item, paint_program, preview_frame};
 use crate::slideshow::{self, Phase, Placement, Slideshow};
+use crate::theme;
 use crate::update::{self, Status as UpdateStatus, Updater};
 
-const LIVE_RED: Color32 = Color32::from_rgb(232, 60, 50);
-const NEXT_GREEN: Color32 = Color32::from_rgb(60, 190, 110);
-const MUSIC_BLUE: Color32 = Color32::from_rgb(90, 160, 255);
 const PEN_COLORS: [[u8; 3]; 5] = [
     [230, 40, 40],
     [255, 214, 10],
@@ -120,6 +119,51 @@ pub struct DtShowApp {
     /// Phones connected at the last frame: a new one closes the QR window, which
     /// would otherwise sit on top of the live preview the phone is shown.
     phones: usize,
+    /// The "Chọn cửa sổ để chiếu" dialog, while it is open.
+    window_picker: Option<WindowPicker>,
+    /// The operator chose the dark look (kept between launches).
+    dark_ui: bool,
+}
+
+/// Where the light / dark choice is kept (eframe's app storage).
+const DARK_UI_KEY: &str = "dark_ui";
+
+/// Picking open windows for a "Cửa sổ đang mở" item.
+struct WindowPicker {
+    /// Adds the windows to this item; `None` makes a new item.
+    target: Option<uuid::Uuid>,
+    open: Vec<WindowInfo>,
+    listed: Instant,
+    /// Window numbers ticked, in the order they were ticked.
+    chosen: Vec<u32>,
+}
+
+impl WindowPicker {
+    fn new(target: Option<uuid::Uuid>) -> Self {
+        Self {
+            target,
+            open: capture::windows(),
+            listed: Instant::now(),
+            chosen: Vec::new(),
+        }
+    }
+}
+
+/// The item title for windows: the app and window of one, the apps of several.
+fn windows_title(windows: &[WindowRef]) -> String {
+    match windows {
+        [] => "Cửa sổ đang mở".into(),
+        [w] => truncate(&w.label(), 60),
+        many => {
+            let mut apps: Vec<&str> = Vec::new();
+            for w in many {
+                if !apps.contains(&w.app.as_str()) {
+                    apps.push(&w.app);
+                }
+            }
+            truncate(&format!("{} cửa sổ: {}", many.len(), apps.join(", ")), 60)
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -133,12 +177,12 @@ enum PendingFileAction {
 impl DtShowApp {
     pub fn new(cc: &eframe::CreationContext<'_>, open: Option<PathBuf>) -> Self {
         let ctx = &cc.egui_ctx;
-        ctx.set_theme(egui::Theme::Dark);
+        let dark_ui = cc
+            .storage
+            .and_then(|s| eframe::get_value::<bool>(s, DARK_UI_KEY))
+            .unwrap_or(false);
+        theme::apply(ctx, dark_ui);
         install_fonts(ctx);
-        ctx.global_style_mut(|s| {
-            s.spacing.item_spacing = vec2(8.0, 6.0);
-            s.spacing.button_padding = vec2(10.0, 5.0);
-        });
         let mut app = Self {
             show: Show::default(),
             file: None,
@@ -169,6 +213,8 @@ impl DtShowApp {
             preview_taken: None,
             live_canvas: None,
             phones: 0,
+            window_picker: None,
+            dark_ui,
         };
         match open {
             Some(path) => app.open_path(path),
@@ -389,15 +435,8 @@ impl DtShowApp {
 
     fn apply(&mut self, action: Action) {
         match action {
-            Action::Next if self.app_drives_steps() => self.slideshow.next(),
-            Action::Prev if self.app_drives_steps() => {
-                if self.live.current.is_some_and(|c| c.step == 0) {
-                    // Slide 1: back to the previous playlist item.
-                    self.step(false);
-                } else {
-                    self.slideshow.prev();
-                }
-            }
+            Action::Next if self.app_drives_steps() => self.app_step(true),
+            Action::Prev if self.app_drives_steps() => self.app_step(false),
             Action::Next => self.step(true),
             Action::Prev => self.step(false),
             Action::ToggleBlack => {
@@ -551,6 +590,33 @@ impl DtShowApp {
                 self.slideshow.state().phase,
                 Phase::Starting | Phase::Playing
             )
+    }
+
+    /// Next / Previous while the app plays the deck, or is still opening it.
+    ///
+    /// While it opens (DT Office may take a while to launch), the stills move at
+    /// once, so the operator is never stuck on slide 1, and the same steps queue up
+    /// for the app: it starts at the slide asked, then takes them, and its first
+    /// poll lines the stills up with it again. If it never starts, the stills are
+    /// already where the operator went.
+    fn app_step(&mut self, forward: bool) {
+        let send = |show: &Slideshow| {
+            if forward { show.next() } else { show.prev() }
+        };
+        if self.slideshow.state().phase == Phase::Starting {
+            let before = self.live.current.map(|c| c.index);
+            self.step(forward);
+            if self.live.current.map(|c| c.index) == before {
+                send(&self.slideshow);
+            }
+            return;
+        }
+        if !forward && self.live.current.is_some_and(|c| c.step == 0) {
+            // Slide 1: back to the previous playlist item.
+            self.step(false);
+        } else {
+            send(&self.slideshow);
+        }
     }
 
     /// Starts and stops the app's show as items go live, follows its slide, and
@@ -815,7 +881,9 @@ impl DtShowApp {
         let modal = egui::Modal::new(egui::Id::unique("output_chooser")).show(ctx, |ui| {
             ui.set_width(480.0);
             ui.heading("Chiếu ra đâu?");
-            ui.label(RichText::new("Enter chọn mục được đánh dấu · Esc huỷ").color(Color32::GRAY));
+            ui.label(
+                RichText::new("Enter chọn mục được đánh dấu · Esc huỷ").color(theme::p().text_weak),
+            );
             ui.add_space(8.0);
             let mut n = 0;
             for (output, title, desc, enabled) in &options {
@@ -828,7 +896,7 @@ impl DtShowApp {
                 };
                 let frame = egui::Frame::group(ui.style())
                     .fill(if selected {
-                        Color32::from_rgb(40, 52, 70)
+                        theme::p().accent_soft
                     } else {
                         ui.visuals().faint_bg_color
                     })
@@ -844,9 +912,7 @@ impl DtShowApp {
                                         .size(15.0),
                                 );
                                 ui.label(
-                                    RichText::new(desc)
-                                        .size(12.5)
-                                        .color(Color32::from_gray(190)),
+                                    RichText::new(desc).size(12.5).color(theme::p().text_weak),
                                 );
                             })
                             .response
@@ -1198,6 +1264,10 @@ impl eframe::App for DtShowApp {
         self.slideshow.shutdown();
     }
 
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, DARK_UI_KEY, &self.dark_ui);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.media.pump(&ctx);
@@ -1256,7 +1326,17 @@ impl eframe::App for DtShowApp {
         self.playlist_panel(ui, &ctx);
         self.inspector_panel(ui);
         self.live_canvas = None;
-        egui::CentralPanel::default().show(ui, |ui| self.center(ui));
+        egui::CentralPanel::default()
+            .frame(theme::panel_frame())
+            .show(ui, |ui| {
+                theme::card().show(ui, |ui| {
+                    // the toolbar wraps inside this width instead of widening the card
+                    let size = ui.available_size();
+                    ui.set_min_size(size);
+                    ui.set_max_width(size.x);
+                    self.center(ui)
+                });
+            });
 
         self.sync_slideshow();
         if self.live.presenting && !self.app_on_screen() {
@@ -1271,6 +1351,7 @@ impl eframe::App for DtShowApp {
         self.qr_window(&ctx);
         self.update_ui(&ctx);
         self.output_chooser(&ctx);
+        self.window_picker_ui(&ctx);
         self.discard_dialog(&ctx);
         self.toast_ui(&ctx);
 
@@ -1313,171 +1394,185 @@ impl eframe::App for DtShowApp {
 
 impl DtShowApp {
     fn top_bar(&mut self, ui: &mut Ui, ctx: &egui::Context, actions: &mut Vec<Action>) {
-        egui::Panel::top("top").show(ui, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.menu_button("Tệp", |ui| {
-                    if ui.button(format!("Mới  ({SHORTCUT}N)")).clicked() {
-                        self.request_file_action(PendingFileAction::New, ctx);
-                        ui.close();
-                    }
-                    if ui.button(format!("Mở…  ({SHORTCUT}O)")).clicked() {
-                        self.request_file_action(PendingFileAction::Open, ctx);
-                        ui.close();
-                    }
-                    if ui.button(format!("Lưu  ({SHORTCUT}S)")).clicked() {
-                        self.save(false);
-                        ui.close();
-                    }
-                    if ui.button("Lưu thành…").clicked() {
-                        self.save(true);
-                        ui.close();
-                    }
+        egui::Panel::top("top")
+            .frame(theme::bar_frame())
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    brand(ui);
+                    ui.add_space(4.0);
+                    ui.menu_button("Tệp", |ui| {
+                        if ui.button(format!("Mới  ({SHORTCUT}N)")).clicked() {
+                            self.request_file_action(PendingFileAction::New, ctx);
+                            ui.close();
+                        }
+                        if ui.button(format!("Mở…  ({SHORTCUT}O)")).clicked() {
+                            self.request_file_action(PendingFileAction::Open, ctx);
+                            ui.close();
+                        }
+                        if ui.button(format!("Lưu  ({SHORTCUT}S)")).clicked() {
+                            self.save(false);
+                            ui.close();
+                        }
+                        if ui.button("Lưu thành…").clicked() {
+                            self.save(true);
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("Kiểm tra cập nhật…").clicked() {
+                            self.check_updates();
+                            ui.close();
+                        }
+                        if ui
+                            .button("Mở nhật ký…")
+                            .on_hover_text("Tệp ghi lại lỗi trên máy này; gửi kèm khi cần hỗ trợ")
+                            .clicked()
+                        {
+                            platform::reveal_log();
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui
+                            .checkbox(&mut self.dark_ui, "Giao diện tối")
+                            .on_hover_text("Nền tối cho phòng tối; tắt để dùng giao diện sáng")
+                            .changed()
+                        {
+                            theme::apply(ctx, self.dark_ui);
+                        }
+                        if ui.button("Chương trình mẫu").clicked() {
+                            self.show = crate::demo::demo_show();
+                            self.file = None;
+                            self.selected = first_presentable(&self.show.items);
+                            ui.close();
+                        }
+                    });
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.show.title)
+                            .desired_width(220.0)
+                            .hint_text("Tên chương trình"),
+                    );
                     ui.separator();
-                    if ui.button("Kiểm tra cập nhật…").clicked() {
-                        self.check_updates();
-                        ui.close();
-                    }
+
+                    let (label, color) = if self.live.presenting {
+                        ("■ Dừng chiếu", Color32::from_rgb(98, 108, 132))
+                    } else {
+                        ("▶ Bắt đầu chiếu", theme::p().live)
+                    };
                     if ui
-                        .button("Mở nhật ký…")
-                        .on_hover_text("Tệp ghi lại lỗi trên máy này; gửi kèm khi cần hỗ trợ")
+                        .add(theme::filled(label, color).min_size(vec2(0.0, 30.0)))
+                        .on_hover_text("F5")
                         .clicked()
                     {
-                        platform::reveal_log();
-                        ui.close();
+                        actions.push(Action::StartStop);
                     }
-                    ui.separator();
-                    if ui.button("Chương trình mẫu").clicked() {
-                        self.show = crate::demo::demo_show();
-                        self.file = None;
-                        self.selected = first_presentable(&self.show.items);
-                        ui.close();
+                    let black = ui
+                        .add_enabled(
+                            self.live.presenting,
+                            egui::Button::selectable(self.live.blackout, "Màn đen"),
+                        )
+                        .on_hover_text("Phím B");
+                    if black.clicked() {
+                        actions.push(Action::ToggleBlack);
                     }
-                });
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.show.title)
-                        .desired_width(220.0)
-                        .hint_text("Tên chương trình"),
-                );
-                ui.separator();
-
-                let (label, color) = if self.live.presenting {
-                    ("■ Dừng chiếu", Color32::from_rgb(90, 90, 96))
-                } else {
-                    ("▶ Bắt đầu chiếu", LIVE_RED)
-                };
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new(label).strong().color(Color32::WHITE))
-                            .fill(color),
-                    )
-                    .on_hover_text("F5")
-                    .clicked()
-                {
-                    actions.push(Action::StartStop);
-                }
-                let black = ui
-                    .add_enabled(
-                        self.live.presenting,
-                        egui::Button::selectable(self.live.blackout, "Màn đen"),
-                    )
-                    .on_hover_text("Phím B");
-                if black.clicked() {
-                    actions.push(Action::ToggleBlack);
-                }
-                let music_title = self
-                    .media
-                    .playback
-                    .music_info()
-                    .map(|m| self.music_title(m.item));
-                let label = match &music_title {
-                    Some(t) => RichText::new(format!("♪ {}", truncate(t, 22))).color(MUSIC_BLUE),
-                    None => RichText::new("♪ Nhạc"),
-                };
-                ui.menu_button(label, |ui| self.music_menu(ui))
-                    .response
-                    .on_hover_text("Nhạc nền, nhạc kèm mục, loa phát");
-
-                ui.separator();
-                ui.label("Chiếu ra:");
-                self.refresh_displays(false);
-                let mut output = self.output;
-                let here = crate::platform::operator_display();
-                let mut choices: Vec<Output> = self
-                    .extended_displays()
-                    .iter()
-                    .map(|d| Output::Screen(d.id))
-                    .collect();
-                choices.extend(here.map(Output::Screen));
-                choices.push(Output::Window);
-                let current = if self.output_chosen {
-                    self.output_label(self.output)
-                } else {
-                    "Hỏi khi bắt đầu chiếu".into()
-                };
-                // Leave room for the buttons on the right; a long choice is cut
-                // with "…" instead of running under them.
-                let right = if self.remote.is_running() {
-                    300.0
-                } else {
-                    230.0
-                };
-                let width = (ui.available_width() - right).clamp(90.0, 190.0);
-                ui.scope(|ui| {
-                    ui.set_max_width(width);
-                    egui::ComboBox::from_id_salt("output")
-                        .selected_text(current)
-                        .width(width)
-                        .truncate()
-                        .show_ui(ui, |ui| {
-                            for o in choices {
-                                ui.selectable_value(&mut output, o, self.output_label(o));
-                            }
-                        })
+                    let music_title = self
+                        .media
+                        .playback
+                        .music_info()
+                        .map(|m| self.music_title(m.item));
+                    let label = match &music_title {
+                        Some(t) => {
+                            RichText::new(format!("♪ {}", truncate(t, 22))).color(theme::p().music)
+                        }
+                        None => RichText::new("♪ Nhạc"),
+                    };
+                    ui.menu_button(label, |ui| self.music_menu(ui))
                         .response
-                        .on_hover_text("Đổi được cả khi đang chiếu");
-                });
-                if output != self.output {
-                    self.output = output;
-                    self.output_chosen = true;
-                }
+                        .on_hover_text("Nhạc nền, nhạc kèm mục, loa phát");
 
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let remote_on = self.remote.is_running();
-                    if ui
-                        .add(egui::Button::selectable(
-                            remote_on,
-                            if remote_on {
-                                "📱 Từ xa: BẬT"
-                            } else {
-                                "📱 Từ xa"
-                            },
-                        ))
-                        .on_hover_text("Điều khiển bằng điện thoại cùng mạng Wi-Fi")
-                        .clicked()
-                    {
-                        self.toggle_remote();
+                    ui.separator();
+                    ui.label("Chiếu ra:");
+                    self.refresh_displays(false);
+                    let mut output = self.output;
+                    let here = crate::platform::operator_display();
+                    let mut choices: Vec<Output> = self
+                        .extended_displays()
+                        .iter()
+                        .map(|d| Output::Screen(d.id))
+                        .collect();
+                    choices.extend(here.map(Output::Screen));
+                    choices.push(Output::Window);
+                    let current = if self.output_chosen {
+                        self.output_label(self.output)
+                    } else {
+                        "Hỏi khi bắt đầu chiếu".into()
+                    };
+                    // Leave room for the buttons on the right; a long choice is cut
+                    // with "…" instead of running under them.
+                    let right = if self.remote.is_running() {
+                        300.0
+                    } else {
+                        230.0
+                    };
+                    let width = (ui.available_width() - right).clamp(90.0, 190.0);
+                    ui.scope(|ui| {
+                        ui.set_max_width(width);
+                        egui::ComboBox::from_id_salt("output")
+                            .selected_text(current)
+                            .width(width)
+                            .truncate()
+                            .show_ui(ui, |ui| {
+                                for o in choices {
+                                    ui.selectable_value(&mut output, o, self.output_label(o));
+                                }
+                            })
+                            .response
+                            .on_hover_text("Đổi được cả khi đang chiếu");
+                    });
+                    if output != self.output {
+                        self.output = output;
+                        self.output_chosen = true;
                     }
-                    if remote_on && ui.button("Mã QR").clicked() {
-                        self.show_qr = true;
-                    }
-                    ui.toggle_value(&mut self.stage_window, "🎤 Màn sân khấu");
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let remote_on = self.remote.is_running();
+                        if ui
+                            .add(egui::Button::selectable(
+                                remote_on,
+                                if remote_on {
+                                    "📱 Từ xa: BẬT"
+                                } else {
+                                    "📱 Từ xa"
+                                },
+                            ))
+                            .on_hover_text("Điều khiển bằng điện thoại cùng mạng Wi-Fi")
+                            .clicked()
+                        {
+                            self.toggle_remote();
+                        }
+                        if remote_on && ui.button("Mã QR").clicked() {
+                            self.show_qr = true;
+                        }
+                        ui.toggle_value(&mut self.stage_window, "🎤 Màn sân khấu");
+                    });
                 });
             });
-            ui.add_space(2.0);
-        });
     }
 
     fn bottom_bar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        egui::Panel::bottom("bottom").show(ui, |ui| {
-            ui.add_space(6.0);
+        egui::Panel::bottom("bottom").frame(theme::bar_frame()).show(ui, |ui| {
             ui.horizontal(|ui| {
-                let big = |t: &str| egui::Button::new(RichText::new(t).size(20.0).strong()).min_size(vec2(150.0, 44.0));
+                let big = |t: &str| egui::Button::new(RichText::new(t).size(20.0).strong()).min_size(vec2(150.0, 46.0)).corner_radius(12);
                 if ui.add(big("◀  Trước")).on_hover_text("← / PageUp").clicked() {
                     actions.push(Action::Prev);
                 }
+                let accent = theme::p().accent;
                 if ui
-                    .add(big("Kế  ▶").fill(Color32::from_rgb(200, 70, 40)))
+                    .add(
+                        egui::Button::new(RichText::new("Kế  ▶").size(20.0).strong().color(Color32::WHITE))
+                            .fill(accent)
+                            .stroke(egui::Stroke::NONE)
+                            .corner_radius(12)
+                            .min_size(vec2(170.0, 46.0)),
+                    )
                     .on_hover_text("→ / Space / PageDown / bút trình chiếu")
                     .clicked()
                 {
@@ -1495,11 +1590,11 @@ impl DtShowApp {
                     ui.add_space(16.0);
                     let secs = rem.as_secs();
                     let color = if secs <= 10 {
-                        Color32::from_rgb(235, 70, 70)
+                        theme::p().danger
                     } else if secs <= 30 {
-                        Color32::from_rgb(242, 182, 50)
+                        theme::p().warn
                     } else {
-                        Color32::WHITE
+                        theme::p().text
                     };
                     ui.label(RichText::new(format!("Còn {}", format_remaining(rem))).monospace().size(22.0).color(color));
                 }
@@ -1516,14 +1611,26 @@ impl DtShowApp {
     }
 
     fn playlist_panel(&mut self, ui: &mut Ui, _ctx: &egui::Context) {
-        egui::Panel::left("playlist").resizable(true).default_size(300.0).size_range(220.0..=460.0).show(ui, |ui| {
-            ui.add_space(6.0);
+        egui::Panel::left("playlist").resizable(true).default_size(320.0).size_range(240.0..=480.0).frame(theme::panel_frame()).show(ui, |ui| {
+          theme::card().show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
             ui.horizontal(|ui| {
-                ui.heading("Danh sách chiếu");
+                ui.label(RichText::new("Danh sách chiếu").size(18.0).strong());
+                let count = self.show.items.iter().filter(|i| i.is_presentable()).count();
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    theme::chip(ui, &format!("{count} mục"));
+                });
             });
             ui.horizontal_wrapped(|ui| {
                 if ui.button("＋ Tệp…").on_hover_text("Ảnh, PDF, PowerPoint, Keynote, Word, Excel, video, nhạc").clicked() {
                     self.add_files_dialog();
+                }
+                if ui
+                    .button("＋ Cửa sổ…")
+                    .on_hover_text("Chiếu một hay nhiều cửa sổ đang mở: trình duyệt, bảng tính, Zoom…")
+                    .clicked()
+                {
+                    self.window_picker = Some(WindowPicker::new(None));
                 }
                 if ui.button("＋ Thư mục ảnh…").clicked()
                     && let Some(dir) = rfd::FileDialog::new().pick_folder()
@@ -1583,34 +1690,36 @@ impl DtShowApp {
                     let row = ui.horizontal(|ui| {
                         let handle_id = ui.scope_id().with(("drag", item.id));
                         ui.dnd_drag_source(handle_id, idx, |ui| {
-                            ui.label(RichText::new("⠿").weak().size(16.0)).on_hover_cursor(CursorIcon::Grab)
+                            ui.label(RichText::new("⠿").color(theme::p().text_weak).size(16.0))
+                                .on_hover_cursor(CursorIcon::Grab)
                         });
-                        let mut text = if is_section {
-                            RichText::new(item.title.to_uppercase()).strong()
+                        let c = theme::p();
+                        let resp = if is_section {
+                            section_row(ui, &item.title, theme::kind_color(&item.kind))
                         } else {
-                            RichText::new(format!("{number:>2}. {}  {}", item.kind.icon(), item.title))
+                            let badge = if live_index == Some(idx) {
+                                Some(("● ĐANG CHIẾU", c.live))
+                            } else if next_index == Some(idx) && self.live.presenting {
+                                Some(("KẾ TIẾP", c.next))
+                            } else if music_item == Some(item.id) {
+                                Some(("♪ ĐANG PHÁT", c.music))
+                            } else {
+                                None
+                            };
+                            item_row(
+                                ui,
+                                ItemRow {
+                                    color: theme::kind_color(&item.kind),
+                                    icon: item.kind.icon(),
+                                    number,
+                                    title: &item.title,
+                                    kind: item.kind.label(),
+                                    selected: self.selected == Some(idx),
+                                    live: live_index == Some(idx),
+                                    badge,
+                                },
+                            )
                         };
-                        if let ItemKind::Section { color } = item.kind {
-                            text = text.color(Color32::from_rgb(color[0], color[1], color[2]));
-                        }
-                        if live_index == Some(idx) {
-                            text = text.color(LIVE_RED).strong();
-                        }
-                        let badge = if live_index == Some(idx) {
-                            RichText::new("● ĐANG CHIẾU").small().color(LIVE_RED)
-                        } else if next_index == Some(idx) && self.live.presenting {
-                            RichText::new("KẾ TIẾP").small().color(NEXT_GREEN)
-                        } else if music_item == Some(item.id) {
-                            RichText::new("♪ ĐANG PHÁT").small().color(MUSIC_BLUE)
-                        } else {
-                            RichText::new("")
-                        };
-                        let resp = ui.add(
-                            egui::Button::selectable(self.selected == Some(idx), text)
-                                .right_text(badge)
-                                .truncate()
-                                .min_size(vec2(ui.available_width(), 24.0)),
-                        );
                         if resp.clicked() {
                             self.selected = Some(idx);
                         }
@@ -1626,7 +1735,7 @@ impl DtShowApp {
                         let r = response.rect;
                         let above = pointer.y < r.center().y;
                         let y = if above { r.top() - 2.0 } else { r.bottom() + 2.0 };
-                        ui.painter().hline(r.x_range(), y, egui::Stroke::new(2.0, Color32::from_rgb(232, 74, 39)));
+                        ui.painter().hline(r.x_range(), y, egui::Stroke::new(2.5, theme::p().accent));
                         if let Some(dragged) = response.dnd_release_payload::<usize>() {
                             let to = if above { idx } else { idx + 1 };
                             move_op = Some((*dragged, to));
@@ -1640,6 +1749,7 @@ impl DtShowApp {
             if let Some(i) = go_live {
                 self.take_or_ask(i);
             }
+          });
         });
     }
 
@@ -1652,17 +1762,26 @@ impl DtShowApp {
             .resizable(true)
             .default_size(300.0)
             .size_range(260.0..=max)
+            .frame(theme::panel_frame())
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.add_space(6.0);
-                        self.item_inspector(ui);
-                        ui.add_space(10.0);
-                        ui.separator();
-                        self.stage_controls(ui);
-                        ui.separator();
-                        self.overlay_controls(ui);
+                        let full = |ui: &mut Ui| ui.set_width(ui.available_width());
+                        theme::card().show(ui, |ui| {
+                            full(ui);
+                            self.item_inspector(ui);
+                        });
+                        ui.add_space(8.0);
+                        theme::card().show(ui, |ui| {
+                            full(ui);
+                            self.stage_controls(ui);
+                        });
+                        ui.add_space(8.0);
+                        theme::card().show(ui, |ui| {
+                            full(ui);
+                            self.overlay_controls(ui);
+                        });
                     });
             });
     }
@@ -1677,6 +1796,7 @@ impl DtShowApp {
         let mut duplicate = false;
         let mut reload: Option<PathBuf> = None;
         let mut edit_in_office: Option<PathBuf> = None;
+        let mut pick_windows: Option<uuid::Uuid> = None;
         let mut go = false;
         let mut start_music: Option<(uuid::Uuid, PathBuf)> = None;
         let mut stop_music = false;
@@ -1830,9 +1950,9 @@ impl DtShowApp {
                             ),
                         };
                         ui.label(RichText::new(hint).size(12.0).color(if warn {
-                            Color32::from_rgb(242, 182, 50)
+                            theme::p().warn
                         } else {
-                            Color32::from_gray(165)
+                            theme::p().text_weak
                         }));
                         if let Some((_, e)) =
                             self.deck_error.as_ref().filter(|(id, _)| *id == item.id)
@@ -1840,7 +1960,7 @@ impl DtShowApp {
                             ui.label(
                                 RichText::new(format!("Lần chiếu trước lỗi: {e}"))
                                     .size(12.0)
-                                    .color(Color32::from_rgb(235, 90, 90)),
+                                    .color(theme::p().danger),
                             );
                         }
                     }
@@ -1859,7 +1979,7 @@ impl DtShowApp {
                         })
                         .weak()
                     } else if let Some(e) = error {
-                        RichText::new(e).color(Color32::from_rgb(235, 90, 90))
+                        RichText::new(e).color(theme::p().danger)
                     } else {
                         match self.media.page_count(path) {
                             Some(n) => {
@@ -1904,7 +2024,7 @@ impl DtShowApp {
                                  phím Kế cuộn xuống từng đoạn. Trang có nội dung nằm ngang thì xoay 90°.",
                             )
                             .small()
-                            .color(Color32::from_rgb(242, 182, 50)),
+                            .color(theme::p().warn),
                         );
                     }
                 }
@@ -1966,6 +2086,56 @@ impl DtShowApp {
                         ui.label("Màu:");
                         ui.color_edit_button_srgb(color);
                     });
+                }
+                ItemKind::Windows {
+                    windows,
+                    fit,
+                    background,
+                } => {
+                    let mut remove = None;
+                    for (i, w) in windows.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .small_button("✕")
+                                    .on_hover_text("Bỏ cửa sổ này khỏi mục")
+                                    .clicked()
+                                {
+                                    remove = Some(i);
+                                }
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.add(
+                                        egui::Label::new(format!("{}. {}", i + 1, w.label()))
+                                            .truncate(),
+                                    )
+                                    .on_hover_text(w.label());
+                                });
+                            });
+                        });
+                    }
+                    if let Some(i) = remove {
+                        windows.remove(i);
+                    }
+                    if ui
+                        .button("＋ Chọn cửa sổ…")
+                        .on_hover_text("Thêm cửa sổ đang mở vào mục này")
+                        .clicked()
+                    {
+                        pick_windows = Some(item.id);
+                    }
+                    fit_row(ui, fit);
+                    ui.horizontal(|ui| {
+                        ui.label("Nền:");
+                        ui.color_edit_button_srgb(background);
+                    });
+                    ui.label(
+                        RichText::new(
+                            "Khán giả thấy cửa sổ kể cả khi nó bị che; cửa sổ thu nhỏ thì không \
+                             chụp được. Nhiều cửa sổ được xếp cạnh nhau.",
+                        )
+                        .weak()
+                        .small(),
+                    );
                 }
                 ItemKind::Video {
                     path,
@@ -2072,7 +2242,7 @@ impl DtShowApp {
                     duplicate = true;
                 }
                 if ui
-                    .button(RichText::new("Xoá").color(Color32::from_rgb(235, 90, 90)))
+                    .button(RichText::new("Xoá").color(theme::p().danger))
                     .clicked()
                 {
                     delete = true;
@@ -2081,6 +2251,9 @@ impl DtShowApp {
         }
         if let Some(p) = reload {
             self.media.invalidate(&p);
+        }
+        if let Some(id) = pick_windows {
+            self.window_picker = Some(WindowPicker::new(Some(id)));
         }
         if let Some(p) = edit_in_office
             && let Err(e) = dtoffice::open_for_editing(&p)
@@ -2190,7 +2363,15 @@ impl DtShowApp {
         // Drawing toolbar (wraps on narrow windows).
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().slider_width = 110.0;
-            ui.label(RichText::new("ĐANG CHIẾU").strong().color(LIVE_RED));
+            theme::pill(
+                ui,
+                "ĐANG CHIẾU",
+                if self.live.presenting {
+                    theme::p().live
+                } else {
+                    theme::p().text_weak
+                },
+            );
             ui.separator();
             for (tool, label, tip) in [
                 (Tool::None, "🖱", "Không vẽ"),
@@ -2211,11 +2392,16 @@ impl DtShowApp {
                 let col = Color32::from_rgb(c[0], c[1], c[2]);
                 let (rect, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
                 ui.painter().circle_filled(rect.center(), 7.0, col);
+                ui.painter().circle_stroke(
+                    rect.center(),
+                    7.0,
+                    egui::Stroke::new(1.0, theme::p().border),
+                );
                 if self.live.pen_color == c {
                     ui.painter().circle_stroke(
                         rect.center(),
                         9.0,
-                        egui::Stroke::new(1.5, Color32::WHITE),
+                        egui::Stroke::new(2.0, theme::p().text),
                     );
                 }
                 if resp.clicked() {
@@ -2226,7 +2412,7 @@ impl DtShowApp {
                 self.live.clear_drawings(&self.show.items);
             }
             ui.separator();
-            ui.spacing_mut().slider_width = 70.0;
+            ui.spacing_mut().slider_width = 56.0;
             let center = pos2(0.5, 0.5);
             ui.label("Phóng to");
             if ui.small_button("－").on_hover_text("Phím -").clicked() {
@@ -2294,9 +2480,9 @@ impl DtShowApp {
             ui.painter(),
             live_canvas,
             if self.live.presenting {
-                LIVE_RED
+                theme::p().live
             } else {
-                Color32::from_gray(70)
+                theme::p().border
             },
         );
         if !self.live.presenting {
@@ -2363,7 +2549,7 @@ impl DtShowApp {
                 .max_rect(side)
                 .layout(Layout::top_down(Align::Min)),
         );
-        side_ui.label(RichText::new("KẾ TIẾP").strong().color(NEXT_GREEN));
+        side_ui.horizontal(|ui| theme::pill(ui, "KẾ TIẾP", theme::p().next));
         let next_w = if narrow {
             side.width()
                 .min((side.height() - 70.0) * 16.0 / 9.0)
@@ -2406,7 +2592,7 @@ impl DtShowApp {
                 );
             }
         }
-        preview_frame(side_ui.painter(), next_rect, NEXT_GREEN);
+        preview_frame(side_ui.painter(), next_rect, theme::p().next);
 
         side_ui.add_space(10.0);
         if let Some(item) = self.live.current.and_then(|c| self.show.items.get(c.index)) {
@@ -2463,12 +2649,14 @@ impl DtShowApp {
                 ui.label(RichText::new(time).monospace());
             });
             let status = match &m.status {
-                crate::playback::Status::Loading => Some(("Đang mở…".to_string(), Color32::GRAY)),
+                crate::playback::Status::Loading => {
+                    Some(("Đang mở…".to_string(), theme::p().text_weak))
+                }
                 crate::playback::Status::Failed(e) => {
-                    Some((format!("Lỗi: {e}"), Color32::from_rgb(235, 90, 90)))
+                    Some((format!("Lỗi: {e}"), theme::p().danger))
                 }
                 crate::playback::Status::Ready if m.finished => {
-                    Some(("Đã phát hết".to_string(), Color32::GRAY))
+                    Some(("Đã phát hết".to_string(), theme::p().text_weak))
                 }
                 crate::playback::Status::Ready => None,
             };
@@ -2482,7 +2670,7 @@ impl DtShowApp {
         if let Some(m) = self.media.playback.music_info() {
             let title = self.music_title(m.item);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("♪ Nhạc nền: {title}")).color(MUSIC_BLUE));
+                ui.label(RichText::new(format!("♪ Nhạc nền: {title}")).color(theme::p().music));
                 if ui
                     .small_button(if m.paused {
                         "Tiếp tục"
@@ -2672,7 +2860,7 @@ impl DtShowApp {
         if let Some(m) = self.media.playback.music_info() {
             let title = self.music_title(m.item);
             let owner = self.show.items.iter_mut().find(|i| i.id == m.item);
-            ui.label(RichText::new(format!("♪ Đang phát: {title}")).color(MUSIC_BLUE));
+            ui.label(RichText::new(format!("♪ Đang phát: {title}")).color(theme::p().music));
             ui.horizontal(|ui| {
                 if ui
                     .button(if m.paused {
@@ -2841,7 +3029,11 @@ impl DtShowApp {
                 }
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(Color32::BLACK).inner_margin(24.0))
-                    .show(ui, |ui| stage_ui(ui, &snap));
+                    .show(ui, |ui| {
+                        // the stage display is dark whatever the operator's theme
+                        ui.visuals_mut().override_text_color = Some(Color32::WHITE);
+                        stage_ui(ui, &snap)
+                    });
             },
         );
         self.stage_window = open;
@@ -2972,7 +3164,7 @@ impl DtShowApp {
                             if ui
                                 .add(egui::Button::new(
                                     RichText::new(label).strong().color(Color32::WHITE),
-                                ).fill(LIVE_RED))
+                                ).fill(theme::p().live))
                                 .clicked()
                             {
                                 install = Some(r.clone());
@@ -3021,13 +3213,13 @@ impl DtShowApp {
                             egui::Button::new(
                                 RichText::new("Khởi động lại").strong().color(Color32::WHITE),
                             )
-                            .fill(LIVE_RED),
+                            .fill(theme::p().live),
                         );
                         if presenting {
                             ui.label(
                                 RichText::new("Đang trình chiếu: dừng chiếu trước khi khởi động lại.")
                                     .small()
-                                    .color(Color32::from_rgb(242, 182, 50)),
+                                    .color(theme::p().warn),
                             );
                         }
                         if resp.clicked() {
@@ -3040,7 +3232,7 @@ impl DtShowApp {
                     UpdateStatus::Failed(e) => {
                         ui.label(
                             RichText::new(format!("Không cập nhật được: {e}"))
-                                .color(Color32::from_rgb(235, 90, 90)),
+                                .color(theme::p().danger),
                         );
                         ui.horizontal(|ui| {
                             again = ui.button("Thử lại").clicked();
@@ -3066,6 +3258,230 @@ impl DtShowApp {
         if let Some(app) = relaunch {
             update::relaunch_after_quit(&app);
             self.request_file_action(PendingFileAction::Quit, ctx);
+        }
+    }
+
+    fn window_picker_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut picker) = self.window_picker.take() else {
+            return;
+        };
+        if picker.listed.elapsed() > Duration::from_secs(2) {
+            picker.open = capture::windows();
+            picker.listed = Instant::now();
+            let open = &picker.open;
+            picker.chosen.retain(|id| open.iter().any(|w| w.id == *id));
+        }
+        let mut keep = true;
+        let mut add: Option<bool> = None; // Some(true): one item per window
+        let c = theme::p();
+        egui::Window::new("Chọn cửa sổ để chiếu")
+            .collapsible(false)
+            .resizable(false)
+            .default_width(620.0)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(
+                        "Chọn một hoặc nhiều cửa sổ. Khán giả thấy chúng trực tiếp, \
+                         xếp cạnh nhau; bạn vẫn dùng chúng bình thường.",
+                    )
+                    .color(c.text_weak),
+                );
+                if !capture::access() {
+                    ui.add_space(4.0);
+                    theme::card()
+                        .fill(theme::tint(c.warn, 0.14))
+                        .stroke(egui::Stroke::new(1.0, c.warn))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(
+                                    "macOS cần quyền Ghi màn hình để DT Show thấy tên và hình \
+                                     các cửa sổ: Cài đặt hệ thống › Quyền riêng tư & Bảo mật › \
+                                     Ghi màn hình và âm thanh hệ thống, bật DT Show rồi mở lại DT Show.",
+                                )
+                                .color(c.text),
+                            );
+                            if ui.add(theme::filled("Cấp quyền Ghi màn hình…", c.warn)).clicked() {
+                                capture::request_access();
+                            }
+                        });
+                }
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical()
+                    .max_height(420.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        if picker.open.is_empty() {
+                            ui.add_space(20.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    RichText::new("Không thấy cửa sổ nào đang mở")
+                                        .size(16.0)
+                                        .color(c.text_weak),
+                                );
+                            });
+                            ui.add_space(20.0);
+                        }
+                        for w in &picker.open {
+                            let pos = picker.chosen.iter().position(|id| *id == w.id);
+                            let on = pos.is_some();
+                            let frame = theme::card()
+                                .inner_margin(egui::Margin::same(8))
+                                .fill(if on { c.accent_soft } else { c.surface })
+                                .stroke(egui::Stroke::new(
+                                    if on { 2.0 } else { 1.0 },
+                                    if on { c.accent } else { c.border },
+                                ));
+                            let resp = frame
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            vec2(128.0, 80.0),
+                                            Sense::hover(),
+                                        );
+                                        ui.painter().rect_filled(rect, 8.0, c.surface_alt);
+                                        if let Some(tex) =
+                                            self.media.windows.texture(&w.to_ref(), false)
+                                        {
+                                            let img = tex.resolution_vec2();
+                                            let k = (rect.width() / img.x)
+                                                .min(rect.height() / img.y);
+                                            let dest =
+                                                egui::Rect::from_center_size(rect.center(), img * k);
+                                            ui.painter().image(
+                                                tex.id(),
+                                                dest,
+                                                egui::Rect::from_min_max(
+                                                    pos2(0.0, 0.0),
+                                                    pos2(1.0, 1.0),
+                                                ),
+                                                Color32::WHITE,
+                                            );
+                                        }
+                                        ui.vertical(|ui| {
+                                            ui.add_space(8.0);
+                                            ui.label(RichText::new(&w.app).strong().size(15.0));
+                                            let title = if w.title.is_empty() {
+                                                "(không rõ tên cửa sổ)"
+                                            } else {
+                                                &w.title
+                                            };
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(title).color(c.text_weak),
+                                                )
+                                                .truncate(),
+                                            );
+                                        });
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                if let Some(i) = pos {
+                                                    let (r, _) = ui.allocate_exact_size(
+                                                        vec2(28.0, 28.0),
+                                                        Sense::hover(),
+                                                    );
+                                                    ui.painter().circle_filled(
+                                                        r.center(),
+                                                        13.0,
+                                                        c.accent,
+                                                    );
+                                                    ui.painter().text(
+                                                        r.center(),
+                                                        Align2::CENTER_CENTER,
+                                                        (i + 1).to_string(),
+                                                        FontId::proportional(14.0),
+                                                        Color32::WHITE,
+                                                    );
+                                                }
+                                            },
+                                        );
+                                    });
+                                })
+                                .response
+                                .interact(Sense::click())
+                                .on_hover_cursor(CursorIcon::PointingHand);
+                            if resp.clicked() {
+                                match pos {
+                                    Some(i) => {
+                                        picker.chosen.remove(i);
+                                    }
+                                    None => picker.chosen.push(w.id),
+                                }
+                            }
+                            ui.add_space(4.0);
+                        }
+                    });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Huỷ").clicked() {
+                        keep = false;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let n = picker.chosen.len();
+                        let main = match (picker.target, n) {
+                            (Some(_), _) => format!("Thêm {n} cửa sổ vào mục"),
+                            (None, 0 | 1) => "Thêm vào danh sách".to_string(),
+                            (None, _) => format!("Ghép {n} cửa sổ thành 1 mục"),
+                        };
+                        if ui
+                            .add_enabled(n > 0, theme::filled(main, c.accent))
+                            .clicked()
+                        {
+                            add = Some(false);
+                        }
+                        if picker.target.is_none()
+                            && n > 1
+                            && ui.button(format!("Thêm {n} mục riêng")).clicked()
+                        {
+                            add = Some(true);
+                        }
+                    });
+                });
+            });
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            keep = false;
+        }
+        if let Some(separate) = add {
+            let refs: Vec<WindowRef> = picker
+                .chosen
+                .iter()
+                .filter_map(|id| picker.open.iter().find(|w| w.id == *id))
+                .map(WindowInfo::to_ref)
+                .collect();
+            let windows_item = |windows: Vec<WindowRef>| {
+                Item::new(
+                    windows_title(&windows),
+                    ItemKind::Windows {
+                        windows,
+                        fit: Fit::Contain,
+                        background: [16, 18, 28],
+                    },
+                )
+            };
+            match picker.target {
+                Some(id) => {
+                    if let Some(item) = self.show.items.iter_mut().find(|i| i.id == id)
+                        && let ItemKind::Windows { windows, .. } = &mut item.kind
+                    {
+                        for r in refs {
+                            if !windows.contains(&r) {
+                                windows.push(r);
+                            }
+                        }
+                    }
+                }
+                None if separate => {
+                    let items = refs.into_iter().map(|r| windows_item(vec![r])).collect();
+                    self.insert_items(items);
+                }
+                None => self.insert_items(vec![windows_item(refs)]),
+            }
+            keep = false;
+        }
+        if keep {
+            self.window_picker = Some(picker);
         }
     }
 
@@ -3307,7 +3723,7 @@ fn music_attach_ui(ui: &mut Ui, music: &mut Option<ItemMusic>) {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        ui.label(RichText::new(truncate(&name, 28)).color(MUSIC_BLUE))
+        ui.label(RichText::new(truncate(&name, 28)).color(theme::p().music))
             .on_hover_text(m.path.display().to_string());
         if ui.small_button("Đổi…").clicked()
             && let Some(p) = pick_music()
@@ -3328,6 +3744,144 @@ fn music_attach_ui(ui: &mut Ui, music: &mut Option<ItemMusic>) {
 }
 
 /// Shortens `s` to `max` characters with an ellipsis.
+/// The app's mark and name at the left of the top bar.
+fn brand(ui: &mut Ui) {
+    let c = theme::p();
+    let (rect, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
+    ui.painter().rect_filled(rect, 10.0, c.accent);
+    ui.painter().text(
+        rect.center() + vec2(1.5, 0.0),
+        Align2::CENTER_CENTER,
+        "▶",
+        FontId::proportional(16.0),
+        Color32::WHITE,
+    );
+    ui.label(RichText::new("DT Show").size(17.0).strong());
+}
+
+/// One playlist entry, painted as a card.
+struct ItemRow<'a> {
+    color: Color32,
+    icon: &'a str,
+    number: usize,
+    title: &'a str,
+    kind: &'a str,
+    selected: bool,
+    live: bool,
+    badge: Option<(&'a str, Color32)>,
+}
+
+/// A text laid out on one line, cut with "…" at `width`.
+fn one_line(
+    ui: &Ui,
+    text: &str,
+    size: f32,
+    color: Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        text.to_string(),
+        FontId::proportional(size),
+        color,
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(10.0));
+    ui.painter().layout_job(job)
+}
+
+/// A playlist item: a white card with the kind's colored disc, number, title and
+/// kind, tinted in the kind's color when selected, outlined in red while live.
+fn item_row(ui: &mut Ui, row: ItemRow) -> egui::Response {
+    let c = theme::p();
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+    let fill = if row.selected {
+        theme::tint(row.color, if c.dark { 0.28 } else { 0.13 })
+    } else if resp.hovered() {
+        c.surface_alt
+    } else {
+        c.surface
+    };
+    let stroke = if row.live {
+        egui::Stroke::new(2.0, c.live)
+    } else if row.selected {
+        egui::Stroke::new(1.5, row.color)
+    } else {
+        egui::Stroke::new(1.0, c.border)
+    };
+    let p = ui.painter();
+    p.rect(rect, 11.0, fill, stroke, egui::StrokeKind::Inside);
+    let disc = pos2(rect.left() + 22.0, rect.center().y);
+    p.circle_filled(disc, 14.0, row.color);
+    p.text(
+        disc,
+        Align2::CENTER_CENTER,
+        row.icon,
+        FontId::proportional(13.0),
+        theme::on(row.color),
+    );
+    let mut right = rect.right() - 10.0;
+    if let Some((text, color)) = row.badge {
+        let g = ui.painter().layout_no_wrap(
+            text.to_string(),
+            FontId::proportional(10.5),
+            if row.live { Color32::WHITE } else { color },
+        );
+        let pill = egui::Rect::from_min_size(
+            pos2(right - g.size().x - 14.0, rect.center().y - 10.0),
+            vec2(g.size().x + 14.0, 20.0),
+        );
+        let p = ui.painter();
+        p.rect_filled(
+            pill,
+            10.0,
+            if row.live {
+                color
+            } else {
+                theme::tint(color, 0.16)
+            },
+        );
+        p.galley(pill.center() - g.size() / 2.0, g, color);
+        right = pill.left() - 6.0;
+    }
+    let left = disc.x + 22.0;
+    let width = right - left;
+    let title = one_line(
+        ui,
+        &format!("{}. {}", row.number, row.title),
+        14.0,
+        if row.live { c.live } else { c.text },
+        width,
+    );
+    let kind = one_line(ui, row.kind, 11.0, c.text_weak, width);
+    let p = ui.painter();
+    p.galley(pos2(left, rect.top() + 6.0), title, c.text);
+    p.galley(pos2(left, rect.top() + 26.0), kind, c.text_weak);
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// A playlist section: a colored header like a board column's.
+fn section_row(ui: &mut Ui, title: &str, color: Color32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+    let fill = if resp.hovered() {
+        color.gamma_multiply(0.9)
+    } else {
+        color
+    };
+    ui.painter().rect_filled(rect, 10.0, fill);
+    let g = one_line(
+        ui,
+        &title.to_uppercase(),
+        13.5,
+        theme::on(color),
+        rect.width() - 24.0,
+    );
+    ui.painter().galley(
+        pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0),
+        g,
+        theme::on(color),
+    );
+    resp
+}
+
 fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()

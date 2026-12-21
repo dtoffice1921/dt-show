@@ -991,6 +991,73 @@ mod tests {
         );
     }
 
+    /// DT Office can take many seconds to launch: steps pressed meanwhile reach it
+    /// once it plays, and none is sent after a start that failed.
+    #[test]
+    fn steps_pressed_while_the_app_opens_reach_it_after_the_start() {
+        struct Slow {
+            calls: Calls,
+            fail: bool,
+        }
+        impl Runner for Slow {
+            fn run(
+                &mut self,
+                _app: App,
+                script: Script,
+                args: &[String],
+            ) -> Result<String, String> {
+                self.calls.lock().unwrap().push((script, args.to_vec()));
+                match script {
+                    Script::Open => Ok("deck.pptx\nfalse\nfalse".into()),
+                    Script::Run => {
+                        std::thread::sleep(Duration::from_millis(300));
+                        if self.fail {
+                            Err("DT Office không mở được kênh điều khiển".into())
+                        } else {
+                            Ok(String::new())
+                        }
+                    }
+                    Script::Poll => Ok("playing 1".into()),
+                    _ => Ok(String::new()),
+                }
+            }
+        }
+        for fail in [false, true] {
+            let calls: Calls = Arc::new(Mutex::new(Vec::new()));
+            let show = Slideshow::with_runner(
+                Slow {
+                    calls: calls.clone(),
+                    fail,
+                },
+                || {},
+            );
+            let screen =
+                egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1920.0, 1080.0));
+            show.start(
+                "/tmp/deck.pptx".into(),
+                App::DtOffice,
+                1,
+                Placement::Screen(screen),
+            );
+            show.next();
+            show.next();
+            let s = wait_for(&show, |s| !matches!(s.phase, Phase::Starting));
+            std::thread::sleep(Duration::from_millis(100));
+            let sent = |what: Script| calls.lock().unwrap().iter().filter(|c| c.0 == what).count();
+            if fail {
+                assert!(matches!(s.phase, Phase::Failed(_)));
+                assert_eq!(sent(Script::Next), 0, "không gửi bước nào sau khi mở lỗi");
+            } else {
+                assert_eq!(s.phase, Phase::Playing);
+                assert_eq!(
+                    sent(Script::Next),
+                    2,
+                    "hai lần Kế bấm lúc đang mở đều tới app"
+                );
+            }
+        }
+    }
+
     #[test]
     fn stopping_from_dt_show_is_not_an_end() {
         let polls = Arc::new(Mutex::new(VecDeque::from(["playing 1"])));
@@ -1079,6 +1146,45 @@ mod tests {
         for _ in 0..4 {
             show.next();
         }
+        let s = wait_for(&show, |s| s.phase == Phase::Ended);
+        assert_eq!(s.phase, Phase::Ended, "qua slide cuối thì kết thúc");
+        show.shutdown();
+    }
+
+    /// Every slide of a long deck, like the owner's 57-slide one, with two steps
+    /// pressed while DT Office is still opening it: `DT_SHOW_DTOFFICE_CONTROL=…
+    /// DT_SHOW_DTO_DECK=<deck> DT_SHOW_DTO_SLIDES=<count> cargo test
+    /// real_dt_office_long_deck -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_dt_office_long_deck() {
+        let deck = PathBuf::from(std::env::var_os("DT_SHOW_DTO_DECK").expect("DT_SHOW_DTO_DECK"));
+        let total: usize = std::env::var("DT_SHOW_DTO_SLIDES")
+            .expect("DT_SHOW_DTO_SLIDES")
+            .parse()
+            .unwrap();
+        let show = Slideshow::with_runner(Apps::default(), || {});
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 720.0));
+        show.start(deck, App::DtOffice, 1, Placement::Screen(screen));
+        show.next();
+        show.next();
+        let s = wait_for(&show, |s| s.slide == Some(3));
+        assert_eq!(
+            (s.phase, s.slide),
+            (Phase::Playing, Some(3)),
+            "hai lần Kế bấm lúc đang mở đã tới DT Office"
+        );
+        for n in 4..=total {
+            show.next();
+            let s = wait_for(&show, |s| s.slide == Some(n));
+            assert_eq!(s.slide, Some(n), "Kế sang slide {n}");
+        }
+        eprintln!("đã chiếu hết {total} slide");
+        show.prev();
+        let s = wait_for(&show, |s| s.slide == Some(total - 1));
+        assert_eq!(s.slide, Some(total - 1), "Trước về slide {}", total - 1);
+        show.next();
+        show.next();
         let s = wait_for(&show, |s| s.phase == Phase::Ended);
         assert_eq!(s.phase, Phase::Ended, "qua slide cuối thì kết thúc");
         show.shutdown();

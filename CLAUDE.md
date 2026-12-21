@@ -99,6 +99,8 @@ src/
   selftest.rs    headless real-player check, run by CI on macOS
   remote.rs      axum HTTP + WebSocket server for phone remote and stage display
   app.rs         egui operator UI, audience and stage windows
+  theme.rs       operator UI colors: light (default) and dark palettes, item-kind colors, cards
+  capture.rs     "Cửa sổ đang mở" items: list windows, capture them on a thread (CGWindowList)
   platform.rs    macOS menu bar, Finder open-document, Dock quit, run-loop pump
   web/           phone remote and stage pages (prettier-formatted)
 assets/fonts/    Inter subset (subset.sh rebuilds it)
@@ -167,6 +169,14 @@ test. Edit web pages with prettier formatting (`npx prettier --write src/web/*.h
   `apps/slides/src/main/remote-show.ts`): change `present`/`show` on both sides
   together and bump its `CONTROL_PROTOCOL`; `dtoffice::SHOW_PROTOCOL` is the oldest
   DT Office that DT Show can drive. Only `present` may launch DT Office.
+- DT Office looks for its userData under several names (`PACKAGED_PROFILES` and
+  `DEV_PROFILES` in DT Office's `packages/cli/src/gui.ts`) and keeps the first one
+  with data. `dtoffice::PROFILES` must list every one of them, or DT Show cannot
+  find `control.json` and waits out `LAUNCH_TIMEOUT` (0.5.0 knew only "GenOffice"
+  and DT Office 1.1.2 writes "DTOffice": decks stuck on slide 1).
+- Operator UI colors come from `theme::p()` and `theme::kind_color`, never a raw
+  `Color32` in `app.rs` (the light and dark looks must both read). The audience
+  picture, previews and the stage display keep their own colors.
 - DT Office's `genoffice` CLI is a contract with another repo (DT Office's
   `packages/cli`: `convert` routes, `--json` envelope, exit codes). Check its
   `NODE_ROUTES`/`APP_ROUTES` there before adding a format to `dtoffice::steps`;

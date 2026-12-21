@@ -3,7 +3,7 @@
 State of the project for whoever picks it up next (person or agent). Read
 `CLAUDE.md` for the rules and commands, and `README.md` for the feature list.
 
-_Last updated: 2026-12-20._
+_Last updated: 2026-12-21 (0.6.0)._
 
 ## What exists
 
@@ -33,7 +33,9 @@ The UI is in Vietnamese.
 | Phone remote: live preview, zoom, next/prev/black, pause video, stop music; stage display           | Done                    |
 | Mac app: universal `.app`, DMG, Vietnamese menu bar, Finder/Dock open, quit-with-unsaved prompt     | Done                    |
 | Size: DMG budget 10 MiB enforced in CI                                                              | Done, see numbers below |
-| Window capture (Keynote/PowerPoint), camera, monitor names                                          | Not started             |
+| **Open windows** item: one or more windows of other apps, live, side by side (`capture.rs`)         | Done, Mac untested      |
+| Light pastel look (default) and dark look, item-kind colors, cards (`theme.rs`)                     | Done                    |
+| Camera, monitor names                                                                               | Not started             |
 
 ## Audience output
 
@@ -114,8 +116,13 @@ operator asks.
   has no `present`; decks then go to PowerPoint/Keynote). No AppleScript: the
   worker's scripts map to DT Office's control socket (protocol 2, DT Office's
   `packages/cli/src/control-protocol.ts`). `control.json` (endpoint + per-run token)
-  is in DT Office's userData, `~/Library/Application Support/GenOffice` (also
-  `GenOffice-Dev`, `GenOffice Dev`); `DT_SHOW_DTOFFICE_CONTROL=<control.json>` points
+  is in DT Office's userData under `~/Library/Application Support/`: DT Office
+  keeps the first of `DTOffice`, `DT Office`, `GenOffice`, `AI Office` (dev:
+  `DTOffice-Dev`, `GenOffice-Dev`, `GenOffice Dev`, `DT Office-Dev`) that has data,
+  so `dtoffice::PROFILES` tries them all and uses the first with a live socket.
+  0.5.0 knew only `GenOffice*`: with DT Office 1.1.2 ("DTOffice") it launched DT
+  Office and waited 40 s for nothing, and the owner saw a deck stuck on slide 1.
+  `DT_SHOW_DTOFFICE_CONTROL=<control.json>` points
   at a dev build on any OS. Open remembers the path; Run sends `present {path,
 slide (0-based), placement {mode window|screen, x, y, width, height}}` (Run's args
   now carry the placement after name and slide for every app; the AppleScripts
@@ -207,28 +214,70 @@ Linux and Windows builds have no video or audio. `DT_SHOW_FAKE_MEDIA=1` swaps in
 synthetic 12-second player so the playback UI can be developed and screenshotted
 there.
 
+## Open windows ("Cửa sổ đang mở", 0.6.0)
+
+- **Item**: `ItemKind::Windows { windows: Vec<WindowRef>, fit, background }`. A
+  `WindowRef` keeps the app name, the window title and the window number when it
+  was picked. Window numbers change when an app restarts, so `capture::resolve`
+  takes the same number if that window still belongs to the app, else the app's
+  window with the same title, else its first window.
+- **Picking**: "＋ Cửa sổ…" in the playlist card (and "＋ Chọn cửa sổ…" in the
+  inspector of such an item) opens `window_picker_ui`: other apps' on-screen
+  windows (`CGWindowListCopyWindowInfo`, layer 0, not DT Show's, not under 120×80)
+  with live thumbnails, ticked in order. Several make one item tiled in a grid
+  (`capture::grid`: 2 side by side, 3–4 in 2×2, last row centered), or one item
+  each ("Thêm … mục riêng").
+- **Capture**: `capture::Capturer` (owned by `Media`) runs a thread. The renderer
+  asks for each window it paints (`texture(r, live)`): ~15 fps for the audience
+  window, 2 fps for previews; a window not painted for 3 s is dropped. Frames come
+  from `CGWindowListCreateImage(…, OptionIncludingWindow, id, BoundsIgnoreFraming |
+NominalResolution)`, scaled to 2560 px at most, which captures the window's own
+  pixels even when DT Show's audience window covers it. It is deprecated in favor
+  of ScreenCaptureKit but still works on macOS 11–26 and keeps the macOS 11 floor;
+  move to `SCStream` if Apple removes it.
+- **Permission**: Screen Recording. Without it the list has no titles and frames
+  are empty: the picker shows a warning with "Cấp quyền Ghi màn hình…"
+  (`CGRequestScreenCaptureAccess`), the operator preview says so, the audience sees
+  only the background. macOS applies the permission after DT Show restarts.
+- **Linux**: `DT_SHOW_FAKE_MEDIA=1` lists three pretend windows with moving
+  pictures.
+
+## Look (0.6.0)
+
+`theme.rs` holds two palettes: a light "pastel board" one (default: lavender
+background, white rounded cards with soft shadows, blue primary buttons) and a
+navy dark one (Tệp › Giao diện tối, kept in eframe storage under `dark_ui`).
+Every operator color comes from `theme::p()`. Item kinds have their own colors
+(`theme::kind_color`): the playlist paints each item as a card with that color's
+disc, a pastel fill when selected, a red outline while live, and sections as
+colored headers like a board's columns. The audience picture, the previews and
+the stage display keep their own colors in both looks.
+
 ## Verification status
 
-| Check                                                                                     | Where                              | Result                                                       |
-| ----------------------------------------------------------------------------------------- | ---------------------------------- | ------------------------------------------------------------ |
-| 47 unit tests (model, live, render, codec, convert, dtoffice, slideshow, update, …)       | Linux                              | Pass                                                         |
-| DT Office route: two-step ppt → pptx → pdf, JSON error, the file in between removed       | Linux, fake `genoffice`            | Pass                                                         |
-| Real DT Office `genoffice` (dev build, Xvfb): pptx → pdf 5 pages 2.1 s; odt → docx → pdf  | Linux, `real_genoffice`            | Pass                                                         |
-| Real DT Office show via the worker: start at slide 2, Next, Prev, past the end → Ended    | Linux, Xvfb, `real_dt_office_show` | Pass, 2.7 s                                                  |
-| DT Office `present`/`show` over its socket: window at the rect, full screen, black, stop  | Linux, Xvfb screenshots            | Looks right                                                  |
-| Unit tests incl. ImageIO, CoreGraphics PDF and AVFoundation probe                         | macOS CI                           | Pass                                                         |
-| `cargo clippy --all-targets`, Linux and `aarch64-apple-darwin`; CI clippy on Rust 1.100   | Linux, CI                          | 0 warnings                                                   |
-| Playback UI (transport bar, K, auto-advance, music badge, time left) with the fake player | Linux, Xvfb screenshots            | Looks right                                                  |
-| PPTX/DOCX/XLSX through LibreOffice, Width view, zoom, attached music, music menu          | Linux, Xvfb screenshots            | Looks right                                                  |
-| Phone page in headless Chromium: preview frames, zoom/pan/pinch reach the audience        | Linux, Playwright                  | Pass                                                         |
-| "Chiếu ra đâu?" chooser, window mode, deck played by the fake app to the next item        | Linux, Xvfb screenshots            | Looks right                                                  |
-| 1000×650 window with a long deck name: inspector stays put, name cut, notes wrap, stacked | Linux, Xvfb screenshots            | Looks right                                                  |
-| Fake PowerPoint in window mode plays; Keynote deck in window mode → stills + toast        | Linux, Xvfb screenshots            | Looks right                                                  |
-| Start/stop script order, optional steps failing, deck closed on end/failure/quit          | Linux, unit tests                  | Pass                                                         |
-| Update check against the real GitHub API (no release yet: "Chưa có bản phát hành")        | Linux, Xvfb screenshot             | Pass                                                         |
-| `--self-test-media`: AVPlayer plays fixture video and audio to the end, frames arrive     | macOS CI                           | Pass: video 2.00 s, 36 frames, rgb(0, 80, 255); audio 1.45 s |
-| Universal build, DMG, size budget                                                         | macOS CI                           | Pass: DMG 6.09 MB                                            |
-| Finder open + Dock quit smoke test                                                        | macOS CI                           | Pass                                                         |
+| Check                                                                                                                     | Where                                   | Result                                                               |
+| ------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- | -------------------------------------------------------------------- |
+| 47 unit tests (model, live, render, codec, convert, dtoffice, slideshow, update, …)                                       | Linux                                   | Pass                                                                 |
+| DT Office route: two-step ppt → pptx → pdf, JSON error, the file in between removed                                       | Linux, fake `genoffice`                 | Pass                                                                 |
+| Real DT Office `genoffice` (dev build, Xvfb): pptx → pdf 5 pages 2.1 s; odt → docx → pdf                                  | Linux, `real_genoffice`                 | Pass                                                                 |
+| Real DT Office show via the worker: start at slide 2, Next, Prev, past the end → Ended                                    | Linux, Xvfb, `real_dt_office_show`      | Pass, 2.7 s                                                          |
+| 0.6.0: DT Office 1.1.2 (merge branch) plays a 57-slide deck from /tmp: 2 Next while opening, every slide to 57, Prev, end | Linux, Xvfb, `real_dt_office_long_deck` | Pass, 5.1 s (first run found DT Office's temp-file bug, fixed there) |
+| 0.6.0: 56 unit tests incl. window resolve/grid, steps queued during a slow start, DT Office profile names                 | Linux                                   | Pass                                                                 |
+| 0.6.0: light and dark looks, window picker, 3 fake windows tiled on the audience window                                   | Linux, Xvfb screenshots                 | Looks right                                                          |
+| DT Office `present`/`show` over its socket: window at the rect, full screen, black, stop                                  | Linux, Xvfb screenshots                 | Looks right                                                          |
+| Unit tests incl. ImageIO, CoreGraphics PDF and AVFoundation probe                                                         | macOS CI                                | Pass                                                                 |
+| `cargo clippy --all-targets`, Linux and `aarch64-apple-darwin`; CI clippy on Rust 1.100                                   | Linux, CI                               | 0 warnings                                                           |
+| Playback UI (transport bar, K, auto-advance, music badge, time left) with the fake player                                 | Linux, Xvfb screenshots                 | Looks right                                                          |
+| PPTX/DOCX/XLSX through LibreOffice, Width view, zoom, attached music, music menu                                          | Linux, Xvfb screenshots                 | Looks right                                                          |
+| Phone page in headless Chromium: preview frames, zoom/pan/pinch reach the audience                                        | Linux, Playwright                       | Pass                                                                 |
+| "Chiếu ra đâu?" chooser, window mode, deck played by the fake app to the next item                                        | Linux, Xvfb screenshots                 | Looks right                                                          |
+| 1000×650 window with a long deck name: inspector stays put, name cut, notes wrap, stacked                                 | Linux, Xvfb screenshots                 | Looks right                                                          |
+| Fake PowerPoint in window mode plays; Keynote deck in window mode → stills + toast                                        | Linux, Xvfb screenshots                 | Looks right                                                          |
+| Start/stop script order, optional steps failing, deck closed on end/failure/quit                                          | Linux, unit tests                       | Pass                                                                 |
+| Update check against the real GitHub API (no release yet: "Chưa có bản phát hành")                                        | Linux, Xvfb screenshot                  | Pass                                                                 |
+| `--self-test-media`: AVPlayer plays fixture video and audio to the end, frames arrive                                     | macOS CI                                | Pass: video 2.00 s, 36 frames, rgb(0, 80, 255); audio 1.45 s         |
+| Universal build, DMG, size budget                                                                                         | macOS CI                                | Pass: DMG 6.09 MB                                                    |
+| Finder open + Dock quit smoke test                                                                                        | macOS CI                                | Pass                                                                 |
 
 **Not verified by a person on a real Mac yet:**
 
@@ -257,6 +306,9 @@ there.
   whether PowerPoint's show stays up when DT Show takes the front, which screen
   Keynote presents on, and whether DT Show's audience window covers the app's show
   for black-out;
+- "Cửa sổ đang mở": the Screen Recording prompt, real windows' titles and pictures,
+  capture CPU at 15 fps for a 4K window, windows on another Space or minimized;
+- the light look on macOS (Inter, emoji in the kind discs);
 - the audience window covering a second display and the Mac's own screen
   (`platform::cover_display`): level above the menu bar, menu bar and Dock hidden on
   the main screen, Dock click bringing the operator window back.
@@ -353,14 +405,19 @@ That leaves about 4 MB of headroom under the 10 MiB budget.
    (released as `v0.4.0`, DMG attached).
    **0.5.0** plays decks in DT Office; it needs a DT Office built from
    `dtoffice1921/dt-office-private` branch `claude/zen-mccarthy-qdrw8i` (control
-   protocol 2); released as `v0.5.0` (DMG 6.8 MB).
+   protocol 2); released as `v0.5.0` (DMG 6.8 MB). **0.6.0**: open-windows items,
+   the new look, and the fix for the owner's report "a 57-slide deck shows 1/57 but
+   stays on slide 1" (DT Office 1.1.2's "DTOffice" userData folder). It pairs with
+   DT Office 1.1.2 (branch `claude/merge-release-1.1.0-179783328224544`, which also
+   fixes `present` for decks in temporary folders). Not released yet: the owner
+   creates `v0.6.0`.
 3. **DT Show ↔ DT Office, next**: black-out could go to DT Office's show (`show
 black`/`unblack` exist) instead of DT Show's audience window covering it; DT
    Office could say when a deck changed so DT Show refreshes its stills; a "Chiếu
    bằng DT Show" that also starts the show right away.
-4. **Window capture** (show Keynote/PowerPoint/a browser): ScreenCaptureKit,
-   `SCStream` frames into the same texture path as video. It needs the Screen
-   Recording permission and an `NSScreenCaptureUsageDescription`.
+4. **Window capture, next**: ScreenCaptureKit (`SCStream`) instead of the
+   deprecated `CGWindowListCreateImage` once macOS 12.3 is an acceptable floor;
+   capturing a whole display; audio of the captured app.
 5. **Camera item**: `AVCaptureSession` + `AVCaptureVideoDataOutput`, same texture path.
    Needs an `NSCameraUsageDescription`.
 6. **Remember the output across launches**: the "Chiếu ra đâu?" choice is kept only

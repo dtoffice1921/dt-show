@@ -66,6 +66,18 @@ fn draw_cgimage(image: &CGImage, w: usize, h: usize) -> Result<ColorImage, Strin
     Ok(ColorImage::from_rgba_premultiplied([w, h], &buf))
 }
 
+/// A CGImage as RGBA, scaled down so its longest side is at most `max_side`.
+pub fn scaled_cgimage(image: &CGImage, max_side: u32) -> Result<ColorImage, String> {
+    let (w, h) = (CGImage::width(Some(image)), CGImage::height(Some(image)));
+    let longest = w.max(h).max(1) as f64;
+    let k = (max_side as f64 / longest).min(1.0);
+    let (w, h) = (
+        ((w as f64 * k).round() as usize).max(1),
+        ((h as f64 * k).round() as usize).max(1),
+    );
+    draw_cgimage(image, w, h)
+}
+
 pub fn decode_image(path: &Path, max_side: u32) -> Result<ColorImage, String> {
     autoreleasepool(|_| {
         let url = file_url(path)?;

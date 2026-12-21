@@ -350,6 +350,58 @@ pub fn paint_item(
         ItemKind::Whiteboard { background } => {
             painter.rect_filled(rect, 0.0, a(rgb(*background)));
         }
+        ItemKind::Windows {
+            windows,
+            fit,
+            background,
+        } => {
+            painter.rect_filled(rect, 0.0, a(rgb(*background)));
+            if windows.is_empty() {
+                if who == Audience::Operator {
+                    hint(painter, rect, "Chưa chọn cửa sổ nào", alpha);
+                }
+                return;
+            }
+            let n = windows.len();
+            let (cols, rows) = crate::capture::grid(n);
+            // one window fills the screen; several get a margin and gaps
+            let gap = if n > 1 { 24.0 * s } else { 0.0 };
+            let cell = vec2(
+                ((rect.width() - gap * (cols as f32 + 1.0)) / cols as f32).max(1.0),
+                ((rect.height() - gap * (rows as f32 + 1.0)) / rows as f32).max(1.0),
+            );
+            for (i, r) in windows.iter().enumerate() {
+                let (cx, cy) = (i % cols, i / cols);
+                // a short last row sits in the middle
+                let in_row = if cy == rows - 1 { n - cy * cols } else { cols };
+                let shift = (cols - in_row) as f32 * (cell.x + gap) / 2.0;
+                let at = rect.min
+                    + vec2(
+                        gap + shift + cx as f32 * (cell.x + gap),
+                        gap + cy as f32 * (cell.y + gap),
+                    );
+                let cell_rect = Rect::from_min_size(at, cell);
+                let access = media.windows.has_access();
+                let missing = media.windows.is_missing(r);
+                match media.windows.texture(r, who == Audience::Public) {
+                    Some(tex) => {
+                        let (dest, uv) = fit_image(cell_rect, tex.resolution_vec2(), *fit);
+                        painter.image(tex.id(), dest, uv, Color32::WHITE.gamma_multiply(alpha));
+                    }
+                    None if who == Audience::Operator => {
+                        let msg = if !access {
+                            "Cần quyền Ghi màn hình cho DT Show".to_string()
+                        } else if missing {
+                            format!("Không thấy cửa sổ\n{}\n(đã đóng hoặc thu nhỏ)", r.label())
+                        } else {
+                            "Đang chụp cửa sổ…".to_string()
+                        };
+                        hint(painter, cell_rect, &msg, alpha);
+                    }
+                    None => {}
+                }
+            }
+        }
         ItemKind::Blank { color } => {
             painter.rect_filled(rect, 0.0, a(rgb(*color)));
         }
