@@ -3,7 +3,7 @@
 State of the project for whoever picks it up next (person or agent). Read
 `CLAUDE.md` for the rules and commands, and `README.md` for the feature list.
 
-_Last updated: 2026-12-21 (0.6.1)._
+_Last updated: 2026-12-21 (0.6.1 released)._
 
 ## What exists
 
@@ -286,7 +286,8 @@ into `main` yet). The release run was dropped for lack of Apple-silicon runners;
 run with `--ref v0.6.0 -f release_tag=v0.6.0 -f runner=macos-15-intel` attached the DMG and
 `.sha256` (use the tag as the ref: `main` does not have 0.6.0). Installed on the owner's Mac.
 
-**0.6.1:** the export AppleScript used `before`, a reserved word, as a variable, so every
+**0.6.1 release:** `v0.6.1` points at cd3b46b on the same branch, built the same way (`--ref v0.6.1`),
+DMG hash and code signature checked. It is Latest. The export AppleScript used `before`, a reserved word, as a variable, so every
 Office/iWork export failed to compile (-2741). It showed when DT Office's own conversion
 failed with "export did not produce a file": DT Office wrote the PDF, then hung or reported
 failure (fixed in DT Office 1.1.4, bug 10 in its HANDOFF.md).
@@ -430,8 +431,8 @@ That leaves about 4 MB of headroom under the 10 MiB budget.
    stays on slide 1" (DT Office 1.1.2's "DTOffice" userData folder). It pairs with
    DT Office 1.1.2 (branch `claude/merge-release-1.1.0-179783328224544`, which also
    fixes `present` for decks in temporary folders). Released as
-   `v0.6.0`. **0.6.1** fixes the Office/iWork export scripts; release it after DT
-   Office 1.1.4, which its notes name.
+   `v0.6.0`. **0.6.1** fixes the Office/iWork export scripts (released as
+   `v0.6.1`, after DT Office 1.1.4, which its notes name).
 3. **DT Show ↔ DT Office, next**: black-out could go to DT Office's show (`show
 black`/`unblack` exist) instead of DT Show's audience window covering it; DT
    Office could say when a deck changed so DT Show refreshes its stills; a "Chiếu
