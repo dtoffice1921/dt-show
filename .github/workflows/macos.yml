@@ -20,6 +20,12 @@ on:
         description: Attach the DMG to this existing release (e.g. v0.2.0); empty = build only
         required: false
         default: ''
+      runner:
+        description: Runner image. Pick macos-15-intel when the Apple-silicon queue is full (jobs cancelled with "not acquired by Runner")
+        required: false
+        default: macos-15
+        type: choice
+        options: [macos-15, macos-15-intel, macos-14]
 
 concurrency:
   group: macos-${{ github.ref }}
@@ -30,7 +36,8 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    # Push, tag and release runs have no inputs and use macos-15.
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 45
     permissions:
       # Only the release step on a tag writes; pull requests from forks always get a read-only token.

@@ -376,7 +376,11 @@ That leaves about 4 MB of headroom under the 10 MiB budget.
    (Actions → macOS → Run workflow, or the API dispatch) on `main` with
    `release_tag` set to the release's tag: it builds `main` and attaches the files.
    Wait for the push run on `main` to finish first: both share a concurrency group
-   and the later one cancels the earlier.
+   and the later one cancels the earlier. When GitHub has no Apple-silicon runner
+   free, the job is cancelled after ~15 minutes with "The job was not acquired by
+   Runner of type hosted" (it happened three times in a row on 2026-12-21). Then
+   run the workflow by hand with `runner` set to `macos-15-intel`: it builds the
+   same universal DMG and runs the self-tests on the Intel slice.
 2. The in-app updater ("Kiểm tra cập nhật") then offers that release to every
    installed copy with an older version. Each release needs a higher version and a
    `CHANGELOG.md` section (CLAUDE.md, "With every change").
